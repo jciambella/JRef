@@ -1,6 +1,8 @@
 # Release: tests on Windows, macOS and Ubuntu, then the three packages; a tag v* publishes them as a GitHub release.
-#   git tag v0.9.0 && git push origin v0.9.0      (the tag must match bibmanager.__version__)
-# "Run workflow" (workflow_dispatch) builds and tests the packages without publishing them (see the run's artifacts).
+#   git tag -a v0.9.0 -m "JRef 0.9.0" && git push origin v0.9.0     (the tag must match bibmanager.__version__)
+# or publish a release with a new tag v* on GitHub's Releases page: the packages are then added to it.
+# A push to main that changes the packaging, and "Run workflow", build and test the packages without publishing
+# them (they are in the run's artifacts).
 #
 # Windows signing (docs/code-signing-policy.md): once the SignPath Foundation has accepted the project, set the
 # repository variables SIGNPATH_ORGANIZATION_ID (and, if they differ from the defaults below, SIGNPATH_PROJECT_SLUG,
@@ -11,6 +13,8 @@ name: Release
 on:
   push:
     tags: ["v*"]
+    branches: [main]
+    paths: [".github/workflows/release.yml", "packaging/**", "pyproject.toml"]  # (not applied to tags)
   workflow_dispatch:
 
 permissions:
@@ -196,7 +200,16 @@ jobs:
           cat packaging/release-notes-footer.md >> notes.md
           sed -i "s/<version>/$version/g" notes.md
           cat notes.md
-      - name: Create the release
+      - name: Create the release, or add the packages to the one published on the website
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" release/* --title "JRef ${GITHUB_REF_NAME#v}" --notes-file notes.md --verify-tag
+        run: |
+          tag="$GITHUB_REF_NAME"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            gh release upload "$tag" release/* --clobber
+            if [ -z "$(gh release view "$tag" --json body --jq .body)" ]; then
+              gh release edit "$tag" --notes-file notes.md
+            fi
+          else
+            gh release create "$tag" release/* --title "JRef ${tag#v}" --notes-file notes.md --verify-tag
+          fi
