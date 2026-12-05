@@ -59,6 +59,18 @@ jobs:
           set +o pipefail
           buildozer -v android debug < /dev/null 2>&1 | tee buildozer.log
           status="${PIPESTATUS[0]}"
+          sdk="$HOME/.buildozer/android/platform/android-sdk"
+          if [ "$status" -ne 0 ] && grep -q "Aidl not found" buildozer.log && [ -x "$sdk/tools/bin/sdkmanager" ]; then
+            # buildozer picks the newest build-tools even when it is a release candidate (38.0.0-rc1, December 2026)
+            # and then asks sdkmanager for it under a wrong name, so none get installed. Install the newest stable
+            # ones: buildozer uses the build-tools already installed.
+            stable=$("$sdk/tools/bin/sdkmanager" --sdk_root="$sdk" --list 2>/dev/null \
+              | grep -oE "build-tools;[0-9]+\.[0-9]+\.[0-9]+ " | tr -d ' ' | sort -t';' -k2 -V | tail -n 1)
+            echo "Installing $stable"
+            yes | "$sdk/tools/bin/sdkmanager" --sdk_root="$sdk" "$stable" > /dev/null
+            buildozer -v android debug < /dev/null 2>&1 | tee buildozer.log
+            status="${PIPESTATUS[0]}"
+          fi
           if [ "$status" -ne 0 ]; then  # the end of the log as an annotation, readable without signing in
             tr '\r' '\n' < buildozer.log | sed -r 's/\x1b\[[0-9;]*[a-zA-Z]//g' | grep -v -E "^  system-images;|^\s*\[=*" > buildozer-plain.log
             { grep -n -i -E "error|exception|traceback|failed|not found|unable" buildozer-plain.log | tail -n 25; echo "---"; tail -n 25 buildozer-plain.log; } > buildozer-tail.txt
