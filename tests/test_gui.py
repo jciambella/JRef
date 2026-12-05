@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -821,7 +822,8 @@ def test_window_title_and_about_use_the_new_name(window: MainWindow, monkeypatch
     shown: list[str] = []
     monkeypatch.setattr(QMessageBox, "exec", lambda box: shown.append(box.windowTitle() + "|" + box.text()) or 0)
     window.show_help()
-    assert shown and shown[0].startswith("About JRef|<h3>JRef 0.9.0</h3><p><b>Journal Reference Manager</b>")
+    title = "" if sys.platform == "darwin" else "About JRef"  # macOS message boxes have no title (Qt follows Apple)
+    assert shown and shown[0].startswith(f"{title}|<h3>JRef 0.9.0</h3><p><b>Journal Reference Manager</b>")
     assert "Author: JC" in shown[0] and "j.c@outlook.com" in shown[0]
 
 
