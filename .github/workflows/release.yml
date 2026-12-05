@@ -1,8 +1,8 @@
 # Release: tests on Windows, macOS and Ubuntu, then the three packages; a tag v* publishes them as a GitHub release.
 #   git tag -a v0.9.0 -m "JRef 0.9.0" && git push origin v0.9.0     (the tag must match bibmanager.__version__)
 # or publish a release with a new tag v* on GitHub's Releases page: the packages are then added to it.
-# A push to main that changes the packaging, and "Run workflow", build and test the packages without publishing
-# them (they are in the run's artifacts).
+# A push to main that changes the code, the tests or the packaging, and "Run workflow", test and build the packages
+# without publishing them (they are in the run's artifacts). Path filters do not apply to tags.
 #
 # Windows signing (docs/code-signing-policy.md): once the SignPath Foundation has accepted the project, set the
 # repository variables SIGNPATH_ORGANIZATION_ID (and, if they differ from the defaults below, SIGNPATH_PROJECT_SLUG,
@@ -14,7 +14,7 @@ on:
   push:
     tags: ["v*"]
     branches: [main]
-    paths: [".github/workflows/release.yml", "packaging/**", "pyproject.toml"]  # (not applied to tags)
+    paths: ["bibmanager/**", "tests/**", "packaging/**", "pyproject.toml", "config.json", ".github/workflows/release.yml"]
   workflow_dispatch:
 
 permissions:
