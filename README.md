@@ -10,7 +10,8 @@ inside the folder of the manuscript you are writing.
 
 - **Import by drag and drop.** JRef hashes the PDF (SHA-256, so duplicates are refused), reads the DOI or arXiv
   ID from the first pages, fetches the record from Crossref or arXiv, and falls back to an OpenAlex title search
-  when the PDF prints no identifier.
+  when the PDF prints no identifier. A reference without its PDF can be added from its **DOI or arXiv ID**
+  (`Ctrl+Shift+D`; several at once, links from doi.org and arxiv.org work too).
 - **Deterministic keys and file names.** `Surname_Year`, `Surname1_Surname2_Year`, `Surname1_et_al_Year`, with
   `a`, `b`, … on collisions. The same string is the BibTeX key and the file name: `pdfs/<year>/<key>.pdf`.
 - **Projects are logical collections.** One PDF can belong to any number of projects without being copied.
@@ -28,6 +29,10 @@ inside the folder of the manuscript you are writing.
 - **Manuscript check.** A project whose `.bib` is also written next to a manuscript compares the keys its `.tex`
   files cite with the project: cited but missing (one click adds those the library has), and never cited.
 - **Ask AI** about a paper in Study mode, with your own API key (OpenAI, Anthropic, Google) or a local model (Ollama).
+- **Fits the desktop.** Right-click › *Open With* lists the PDF viewers your system knows (Windows: the same
+  list as Explorer, plus *Choose Another App…*) without changing the default one. Starting JRef again brings
+  the open window to the front instead of a second copy, and the window adapts to narrow and portrait
+  screens: chips wrap, the reference sheet moves below the list.
 
 ## The window
 
@@ -40,15 +45,24 @@ its citation key first (or a classic **table**, `Ctrl+2`). The **reference sheet
 and shows the `\cite` command and the exact BibTeX entry. `Ctrl+K` searches, or runs a command when you type `>`
 first; `Ctrl+J` opens **Study mode** (notes and Ask AI for one paper).
 
-## Quick start
+## Download
 
-**Windows:** run `JRef-<version>-Setup.exe`. It installs for the current user (no administrator rights) and
-brings its own Python. Installers are not kept in this repository; see [docs/setup.md](docs/setup.md) to build one.
+Get the package for your system from the **[latest release](https://github.com/jciambella/JRef/releases/latest)**;
+each one brings its own Python, nothing else is needed.
+
+| System | File | Install |
+|---|---|---|
+| Windows 10 / 11 | `JRef-<version>-Setup.exe` | Run it: installs for your account, no administrator rights. |
+| macOS 12 or later | `JRef-<version>-macOS-arm64.dmg` (Apple silicon) or `-x86_64.dmg` (Intel) | Drag JRef to Applications. First start: *System Settings ▸ Privacy & Security ▸ Open Anyway* (the app is not notarised by Apple). |
+| Ubuntu 22.04 or later | `jref_<version>_amd64.deb` | `sudo apt install ./jref_<version>_amd64.deb` |
+
+Details, uninstalling and building the packages yourself: [docs/setup.md](docs/setup.md).
+[Code signing policy](docs/code-signing-policy.md) · [Privacy policy](docs/privacy.md)
 
 **From source** (Windows, macOS, Linux; Python 3.11 or later):
 
 ```bash
-git clone <this repository> jref
+git clone https://github.com/jciambella/JRef jref
 cd jref
 python -m venv .venv
 .venv\Scripts\activate          # Windows;  macOS/Linux: source .venv/bin/activate
@@ -64,6 +78,9 @@ cloud-synchronised folder.
 | Document | Contents |
 |---|---|
 | [docs/setup.md](docs/setup.md) | Installation, the library folder, keeping it in Dropbox / Google Drive / OneDrive, a second computer |
+| [docs/privacy.md](docs/privacy.md) | What JRef sends over the network, to whom, and how to turn it off |
+| [docs/code-signing-policy.md](docs/code-signing-policy.md) | Code signing policy: what is signed, by whom, team roles |
+| [CHANGELOG.md](CHANGELOG.md) | What changed in each version |
 | [docs/ai-assistant.md](docs/ai-assistant.md) | Ask AI: OpenAI API key step by step, other providers, costs and privacy |
 | [ANDROID.md](ANDROID.md) | How sharing between devices works, the phone app, building the APK |
 | [SPEC.md](SPEC.md) | Functional specification, database schema, metadata pipeline |
@@ -76,7 +93,8 @@ bibmanager/gui/      desktop application (PySide6)
 bibmanager/mobile/   Android application (Kivy)
 tests/               pytest suite (core, GUI, import, sync, assistant)
 packaging/           Windows installer, Android build, branding, maintenance tools
-.github/workflows/   android.yml builds the APK on every push to main
+.github/workflows/   release.yml: tests on Windows/macOS/Ubuntu, then the three packages for every tag v*;
+                     android.yml builds the APK on every push to main
 ```
 
 The Python package keeps its historical name `bibmanager`; the product is JRef.
@@ -92,7 +110,8 @@ The core tests run without Qt; the GUI tests need PySide6 (`QT_QPA_PLATFORM=offs
 
 ## Licence
 
-Private repository; all rights reserved for now (`license = "Proprietary"` in `pyproject.toml`). Note that JRef
-depends on PyMuPDF (AGPL-3.0) and Unidecode (GPL): personal use is unaffected, but distributing JRef builds —
-for instance the Windows installer — to other people brings those licences' terms into play. Decide the
-licence before making the repository public.
+JRef is free software: you can redistribute it and/or modify it under the terms of the
+[GNU Affero General Public License](LICENSE), version 3 or (at your option) any later version. It is distributed
+without any warranty. The components it bundles keep their own licences, all compatible with this one: Qt for
+Python (LGPL-3.0), PyMuPDF (AGPL-3.0), Unidecode (GPL-2.0-or-later), httpx, bibtexparser and watchdog
+(permissive licences), Python (PSF), and the Source Serif 4 and JetBrains Mono fonts (OFL-1.1).

@@ -18,6 +18,7 @@ from ..core.library import Library
 from . import icons, theme
 from .dialogs import PreferencesDialog
 from .main_window import MainWindow
+from .single_instance import SingleInstance, bring_to_front
 
 log = logging.getLogger(__name__)
 
@@ -26,6 +27,11 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="jref", description=f"{APP_SUBTITLE}: local reference manager for LaTeX writing.")
     parser.add_argument("--config", type=Path, help="path to a config.json overlay (default: per-user settings)")
     parser.add_argument("--library", type=Path, help="library root folder (overrides the configuration)")
+    parser.add_argument(
+        "--new-instance",
+        action="store_true",
+        help="start even if JRef is already running (only with a different --library or --config)",
+    )
     parser.add_argument("--version", action="version", version=f"{APP_NAME} {__version__}")
     return parser.parse_args(argv)
 
@@ -86,6 +92,19 @@ class Application:
             self.library.close()
 
 
+def _already_running_message() -> str:
+    where = "the Task Manager" if sys.platform == "win32" else "the system monitor"
+    return (
+        f"{APP_NAME} is already running, but it did not answer (it may be busy opening the library).\n\n"
+        f"If no {APP_NAME} window appears, end {APP_NAME} in {where} and start it again."
+    )
+
+
+def _on_activated(argv: list[str]) -> None:
+    log.info("Started again (%s): bringing the window to the front", " ".join(argv) or "no arguments")
+    bring_to_front()
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv if argv is None else argv)
     args = _parse_args(argv[1:])
@@ -109,6 +128,26 @@ def main(argv: list[str] | None = None) -> int:
     app.setApplicationName(APP_NAME)
     app.setOrganizationName(APP_NAME)
     app.setApplicationVersion(__version__)
+    app.setDesktopFileName("io.github.jciambella.JRef")  # Linux: the menu entry of the .deb (Wayland app id)
+
+    # One JRef per user: a second start (another click on the icon) brings this window to the front.
+    instance: SingleInstance | None = None
+    if not args.new_instance:
+        instance = SingleInstance()
+        if not instance.start():
+            if not instance.notify(argv[1:]):
+                app.setWindowIcon(icons.app_icon())
+                QMessageBox.information(None, APP_NAME, _already_running_message())
+            return 0
+        instance.activated.connect(_on_activated)
+    try:
+        return _run(app, args)
+    finally:
+        if instance is not None:
+            instance.close()
+
+
+def _run(app: QApplication, args: argparse.Namespace) -> int:
     migrate_legacy_qsettings()
     app.setWindowIcon(icons.app_icon())
     theme.capture_system_accent(app)

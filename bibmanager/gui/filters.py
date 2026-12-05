@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 from ..core.manuscript import ManuscriptCheck
 from ..core.models import Paper
 from ..core.query import Query, parse_query
+from .layouts import FlowLayout
 from .paper_model import facet_values
 
 # (label, query term) of the on/off chips
@@ -55,7 +56,11 @@ def year_ranges(today: date | None = None) -> list[tuple[str, str]]:
 
 
 class FilterBar(QWidget):
-    """Chips combined with AND; emits ``changed`` whenever the filters change."""
+    """Chips combined with AND; emits ``changed`` whenever the filters change.
+
+    The chips wrap onto a second line in a narrow window (portrait screen) instead of setting a minimum width;
+    the sort menu and the Rows / Table switch stay at the right edge.
+    """
 
     changed = Signal()
     sortChanged = Signal(str)
@@ -73,9 +78,8 @@ class FilterBar(QWidget):
         self._papers = papers
         self._year: tuple[str, str] | None = None  # (label, query term)
         self._facets: dict[str, str] = {}
-        row = QHBoxLayout(self)
+        row = FlowLayout(self, spacing=8)
         row.setContentsMargins(0, 2, 0, 12)
-        row.setSpacing(8)
         self.toggles: dict[str, QToolButton] = {}
         for label, term in TOGGLE_CHIPS:
             chip = self._chip(label)
@@ -109,7 +113,6 @@ class FilterBar(QWidget):
         self.clear_link.linkActivated.connect(lambda _l: self.clear())
         self.clear_link.hide()
         row.addWidget(self.clear_link)
-        row.addStretch(1)
         self.sort_button = QToolButton()
         self.sort_button.setObjectName("sortButton")
         self.sort_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
@@ -124,8 +127,10 @@ class FilterBar(QWidget):
             action.triggered.connect(lambda _c=False, k=key: self.sortChanged.emit(k))
             self.sort_actions[key] = action
         self.sort_button.setMenu(sort_menu)
-        row.addWidget(self.sort_button)
-        segments = QHBoxLayout()
+        row.addTrailingWidget(self.sort_button)
+        switch = QWidget()
+        segments = QHBoxLayout(switch)
+        segments.setContentsMargins(0, 0, 0, 0)
         segments.setSpacing(0)
         self.view_group = QButtonGroup(self)
         self.view_buttons: dict[str, QToolButton] = {}
@@ -140,7 +145,7 @@ class FilterBar(QWidget):
             self.view_buttons[key] = button
             segments.addWidget(button)
             button.clicked.connect(lambda _c=False, k=key: self.viewChanged.emit(k))
-        row.addLayout(segments)
+        row.addTrailingWidget(switch)
         self.changed.connect(self._update_clear)
 
     @staticmethod

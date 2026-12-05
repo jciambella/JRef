@@ -1,4 +1,5 @@
-"""Study mode: one reference at a time, with its notes on the left and the Ask AI conversation on the right.
+"""Study mode: one reference at a time, with its notes on the left and the Ask AI conversation on the right
+(above each other when the window is too narrow for both side by side, e.g. a screen in portrait orientation).
 
 Opened from the reference sheet ("Study and ask AI", Ctrl+J); Esc or Close returns to the list. The notes are the
 reference's own notes (the same text as in the sheet), written in Markdown and shown rendered in Preview.
@@ -15,7 +16,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QPlainTextEdit,
     QPushButton,
-    QSplitter,
     QStackedWidget,
     QTextBrowser,
     QToolButton,
@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 from ..core.models import Paper
 from . import icons
 from .assistant_panel import AssistantPanel
+from .layouts import AdaptiveSplitter
 
 
 class StudyView(QWidget):
@@ -64,10 +65,10 @@ class StudyView(QWidget):
         row.addWidget(self.close_button)
         layout.addWidget(bar)
 
-        split = QSplitter(Qt.Orientation.Horizontal)
+        split = self.split = AdaptiveSplitter(stacked_share=0.4)
         split.setChildrenCollapsible(False)
         left = QWidget()
-        lv = QVBoxLayout(left)
+        lv = self._notes_layout = QVBoxLayout(left)
         lv.setContentsMargins(24, 20, 8, 24)
         lv.setSpacing(6)
         self.title = QLabel()
@@ -111,12 +112,13 @@ class StudyView(QWidget):
         split.addWidget(left)
 
         right = QWidget()
-        rv = QVBoxLayout(right)
+        rv = self._assistant_layout = QVBoxLayout(right)
         rv.setContentsMargins(8, 20, 24, 24)
         self.assistant = AssistantPanel()
         rv.addWidget(self.assistant)
         split.addWidget(right)
         split.setSizes([620, 760])
+        split.arrangementChanged.connect(self._on_arrangement)
         layout.addWidget(split, 1)
 
         self._loading = False
@@ -132,6 +134,11 @@ class StudyView(QWidget):
         self.escape.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.escape.activated.connect(self.closeRequested)
         self.refresh_icons()
+
+    def _on_arrangement(self, stacked: bool) -> None:
+        """Notes above Ask AI in a narrow window: the same side margins for both."""
+        self._notes_layout.setContentsMargins(24, 20, 24 if stacked else 8, 8 if stacked else 24)
+        self._assistant_layout.setContentsMargins(24 if stacked else 8, 8 if stacked else 20, 24, 24)
 
     def refresh_icons(self) -> None:
         self.back_button.setIcon(icons.back())

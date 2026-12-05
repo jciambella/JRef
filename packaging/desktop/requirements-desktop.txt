@@ -1,0 +1,10 @@
+# Build environment of the macOS and Linux packages (build_desktop.py); same runtime pins as the Windows installer.
+PySide6-Essentials==6.9.3
+PyMuPDF==1.28.2
+httpx==0.28.1
+bibtexparser==2.1.0
+Unidecode==1.4.0
+watchdog==6.0.0
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.10
+Pillow==13.0.0

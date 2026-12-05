@@ -4,6 +4,7 @@ Layout installed under ``%LOCALAPPDATA%\\Programs\\JRef``::
 
     JRef.exe     tiny NSIS launcher -> python\\pythonw.exe -m bibmanager
     JRef.ico     from the logo artwork (bibmanager/gui/assets, see packaging/branding)
+    LICENSE.txt         JRef's licence (GNU AGPL v3 or later)
     LICENSES.txt        third-party components and their licences
     python\\            private CPython 3.12 for Windows (conda-forge build) + site-packages
     app\\bibmanager\\   the application package;  app\\config.json  bundled defaults
@@ -50,8 +51,10 @@ TRIM_QT_GLOBS = [
     "designer.exe", "linguist.exe", "assistant.exe", "lupdate.exe", "lrelease.exe", "qml*.exe", "balsam*.exe",
     "rcc.exe", "uic.exe", "*.pyi", "qml", "include", "typesystems", "glue", "examples", "scripts",
     "plugins/qmltooling", "plugins/sqldrivers", "plugins/designer", "metatypes", "resources",
-    # Not reachable from QtCore/QtGui/QtWidgets + platform/style/image plugins (checked with pefile):
-    "opengl32sw.dll", "Qt6OpenGL*", "QtOpenGL*", "Qt6Network*", "QtNetwork*", "Qt6DBus*", "QtDBus*",
+    # Not reachable from QtCore/QtGui/QtWidgets/QtNetwork + platform/style/image plugins (checked with pefile).
+    # QtNetwork itself stays: QLocalServer/QLocalSocket make a second start activate the running JRef
+    # (gui/single_instance.py); its TLS and network-information plugins are not needed for that.
+    "opengl32sw.dll", "Qt6OpenGL*", "QtOpenGL*", "Qt6DBus*", "QtDBus*",
     "Qt6PrintSupport*", "QtPrintSupport*", "Qt6SvgWidgets*", "QtSvgWidgets*", "QtSvg.pyd", "pyside6qml*",
     "QtExampleIcons*", "plugins/imageformats/qpdf.dll", "plugins/tls", "plugins/networkinformation",
     "plugins/qmllint", "plugins/qmlls",
@@ -136,7 +139,11 @@ def trim(stage: Path) -> None:
 
 def write_licenses(stage: Path) -> None:
     site = stage / "python" / "Lib" / "site-packages"
+    shutil.copy2(REPO / "LICENSE", stage / "LICENSE.txt")
     lines = [
+        "JRef is free software under the GNU Affero General Public License, version 3 or later (LICENSE.txt),",
+        "without any warranty. Source code: https://github.com/jciambella/JRef",
+        "",
         "JRef bundles the following third-party components (licence as declared by each package).",
         "Licence texts are in python\\LICENSE_PYTHON.txt and in each package's *.dist-info folder.",
         "",
@@ -154,8 +161,7 @@ def write_licenses(stage: Path) -> None:
         lines.append(f"{message['Name']} {message['Version']}".ljust(34) + lic)
     lines += [
         "",
-        "Note: PyMuPDF is licensed under AGPL-3.0 (or a commercial licence from Artifex). Redistributing this",
-        "installer to others makes the AGPL apply to JRef as a whole (source must be made available).",
+        "PyMuPDF is licensed under AGPL-3.0 (or a commercial licence from Artifex), the licence of JRef itself.",
     ]
     (stage / "LICENSES.txt").write_text("\r\n".join(lines) + "\r\n", encoding="utf-8")
 
@@ -232,7 +238,8 @@ def build(work: Path, out_dir: Path) -> Path:
     setup = out_dir / f"JRef-{version}-Setup.exe"
     run([
         "makensis", "-V2", f"-DVERSION={version}", f"-DSTAGE={stage}", f"-DOUTFILE={setup}",
-        f"-DWIZARD_BMP={work / 'wizard.bmp'}", f"-DSIZE_KB={folder_size_kb(stage)}", str(HERE / "installer.nsi"),
+        f"-DWIZARD_BMP={work / 'wizard.bmp'}", f"-DSIZE_KB={folder_size_kb(stage)}",
+        f"-DPRIVACY_TXT={HERE / 'privacy.txt'}", str(HERE / "installer.nsi"),
     ])  # fmt: skip
     print(
         f"\nInstaller: {setup} ({setup.stat().st_size / 1e6:.1f} MB); staged size {folder_size_kb(stage) / 1024:.0f} MB"
@@ -247,7 +254,8 @@ def smoke_test(setup: Path, work: Path) -> None:
     run(["wine", str(setup), "/S", f"/D={target}"], env=env)
     python = work / "wineprefix" / "drive_c" / "JRefSmoke" / "python" / "python.exe"
     check = (
-        "import sys, sqlite3, ssl, bibmanager, bibmanager.gui.app, PySide6.QtWidgets, pymupdf, httpx;"
+        "import sys, sqlite3, ssl, bibmanager, bibmanager.gui.app, PySide6.QtWidgets, PySide6.QtNetwork, pymupdf,"
+        " httpx;"
         "print(sys.version.split()[0], bibmanager.__version__, PySide6.__version__, pymupdf.VersionBind,"
         " sqlite3.sqlite_version)"
     )

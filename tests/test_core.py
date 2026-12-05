@@ -581,6 +581,23 @@ def test_crossref_pipeline_names_files_and_sends_polite_user_agent(
     assert all(r.headers["User-Agent"] == config.user_agent for r in seen)
 
 
+
+def test_online_lookups_can_be_turned_off(config: AppConfig, make_pdf: Callable[..., Path]) -> None:
+    """Preferences: no online look-up on import (privacy); a look-up the user asks for still goes online."""
+    config.online_lookups = False
+    seen: list[httpx.Request] = []
+    resolver = api_resolver(config, seen, crossref={TEST_DOI: CROSSREF_MESSAGE})
+    assert resolver.online is False
+    pdf = make_pdf(title=CROSSREF_MESSAGE["title"][0], lines=["M. Rossi, G. Bianchi", f"https://doi.org/{TEST_DOI}"])
+    with Library(config, resolver=resolver) as lib:
+        result = lib.ingest_pdf(pdf)
+        assert result.status is IngestStatus.IMPORTED and result.paper.needs_review  # the PDF's own details
+        assert seen == []
+        meta_found, source = lib.resolver.lookup(doi=TEST_DOI)  # "Look Up Metadata": asked for by the user
+        assert source == "Crossref" and meta_found is not None and len(seen) == 1
+    reloaded = AppConfig.from_dict(config.user_settings(), base_dir=None)
+    assert reloaded.online_lookups is False  # saved by the Preferences dialog
+
 def test_arxiv_pipeline_follows_linked_doi_to_crossref(config: AppConfig, make_pdf: Callable[..., Path]) -> None:
     feed = _feed(
         "<entry><id>http://arxiv.org/abs/2301.00001v2</id>"

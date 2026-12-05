@@ -337,12 +337,17 @@ class AssistantPanel(QWidget):
         for p in PROVIDERS.values():
             self.provider.addItem(p.label, p.id)
         self.provider.currentIndexChanged.connect(self._on_provider_changed)
+        # sized on a few characters, not on the longest entry: the panel must fit a portrait screen
+        self.provider.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.provider.setMinimumContentsLength(8)
         top.addWidget(self.provider, 2)
         self.model = QComboBox()
         self.model.setEditable(True)
         self.model.setToolTip("Model (the list comes from the provider; you can also type a model name)")
         self.model.lineEdit().setPlaceholderText("model")
         self.model.currentTextChanged.connect(self._on_model_changed)
+        self.model.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.model.setMinimumContentsLength(10)
         top.addWidget(self.model, 3)
         self.refresh_button = QToolButton()
         self.refresh_button.setObjectName("iconButton")

@@ -1,0 +1,22 @@
+JRef runs on your computer and keeps your library there. It has no account, no telemetry,
+no analytics and no update check. It uses the network only in these cases:
+
+* Importing a PDF: the DOI, arXiv ID or title found in the PDF is looked up at Crossref,
+  arXiv and OpenAlex, to fill in the reference. You can turn this off in
+  Preferences > Online metadata ("Look up the details of imported PDFs online"); imports
+  then use only what the PDF contains.
+
+* Look Up Metadata and Add by DOI or arXiv ID: the same services, when you ask for it.
+
+* The contact e-mail you may enter in Preferences is sent in the header of these
+  requests, as Crossref and OpenAlex ask. Leave it empty if you prefer.
+
+* Ask AI (Study mode): the paper and your question go to the AI provider you choose and
+  configure (Anthropic, OpenAI, Google, your own server, or Ollama on this computer).
+  Nothing is sent until you set it up and ask.
+
+JRef never sends your PDFs, notes, tags or projects anywhere. To share a library between
+devices it writes files into a synchronised folder you choose; your sync application
+carries them.
+
+The full privacy policy: https://github.com/jciambella/JRef/blob/main/docs/privacy.md

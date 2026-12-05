@@ -1,0 +1,202 @@
+# Release: tests on Windows, macOS and Ubuntu, then the three packages; a tag v* publishes them as a GitHub release.
+#   git tag v0.9.0 && git push origin v0.9.0      (the tag must match bibmanager.__version__)
+# "Run workflow" (workflow_dispatch) builds and tests the packages without publishing them (see the run's artifacts).
+#
+# Windows signing (docs/code-signing-policy.md): once the SignPath Foundation has accepted the project, set the
+# repository variables SIGNPATH_ORGANIZATION_ID (and, if they differ from the defaults below, SIGNPATH_PROJECT_SLUG,
+# SIGNPATH_SIGNING_POLICY_SLUG, SIGNPATH_ARTIFACT_CONFIGURATION_SLUG) and the secret SIGNPATH_API_TOKEN. Each release
+# then waits for the signing request to be approved in SignPath. Without them the installer is published unsigned.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PYTHON_VERSION: "3.12"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  check-version:
+    name: Tag matches the version
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          version=$(python3 -c "import re; print(re.search(r'__version__ = \"(.+?)\"', open('bibmanager/__init__.py').read()).group(1))")
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "::error::tag $GITHUB_REF_NAME but __version__ is $version"; exit 1; }
+
+  tests:
+    name: Tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Qt system libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
+      - name: Install JRef and the test tools (versions of the packages)
+        run: python -m pip install -c packaging/desktop/requirements-desktop.txt -e ".[gui,dev]"
+      - name: Run the tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python packaging/ci_run.py python -m pytest -q -rs
+
+  windows:
+    name: Windows installer
+    needs: tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: NSIS and Qt libraries
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nsis libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
+      - name: Build tools
+        run: python -m pip install -c packaging/desktop/requirements-desktop.txt py-rattler Pillow PySide6-Essentials
+      - name: Build the installer
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python packaging/ci_run.py python packaging/windows/build_windows.py --out dist
+      - name: Upload the unsigned installer
+        id: unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-unsigned
+          path: dist/JRef-*-Setup.exe
+          if-no-files-found: error
+      - name: Sign with SignPath (free code signing for open source)
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@v2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'JRef' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG || 'initial' }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed
+      - name: Use the signed installer
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        run: cp -f signed/JRef-*-Setup.exe dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/JRef-*-Setup.exe
+          if-no-files-found: error
+
+  macos:
+    name: macOS (${{ matrix.arch }})
+    needs: tests
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Build tools
+        run: python -m pip install -r packaging/desktop/requirements-desktop.txt
+      - name: Build and test the app, make the disk image
+        run: python packaging/ci_run.py python packaging/desktop/build_desktop.py --out dist --smoke-test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}
+          path: dist/JRef-*-macOS-*.dmg
+          if-no-files-found: error
+
+  ubuntu:
+    name: Ubuntu package
+    needs: tests
+    runs-on: ubuntu-22.04 # the oldest supported system: the package runs on 22.04 and later
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Qt libraries
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
+      - name: Build tools
+        run: python -m pip install -r packaging/desktop/requirements-desktop.txt
+      - name: Build and test the program, make the package
+        run: python packaging/ci_run.py python packaging/desktop/build_desktop.py --out dist --smoke-test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ubuntu
+          path: dist/jref_*_amd64.deb
+          if-no-files-found: error
+
+  ubuntu-install:
+    name: Install the package (${{ matrix.os }})
+    needs: ubuntu
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ubuntu
+          path: dist
+      - name: apt install (pulls in the libraries the package depends on)
+        run: sudo apt-get update && sudo apt-get install -y ./dist/jref_*_amd64.deb
+      - name: Start the installed JRef
+        run: python3 packaging/ci_run.py python3 packaging/desktop/build_desktop.py --smoke /usr/bin/jref
+      - name: Remove it again
+        run: sudo apt-get remove -y jref && test ! -e /usr/bin/jref
+
+  release:
+    name: Publish the release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [check-version, windows, macos, ubuntu-install]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Collect the packages and their checksums
+        run: |
+          mkdir release
+          cp artifacts/windows/*.exe artifacts/macos-*/*.dmg artifacts/ubuntu/*.deb release/
+          cd release && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: Release notes
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v v="## $version" '$0 == v {on = 1; next} /^## / && on {exit} on' CHANGELOG.md > notes.md
+          cat packaging/release-notes-footer.md >> notes.md
+          sed -i "s/<version>/$version/g" notes.md
+          cat notes.md
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" release/* --title "JRef ${GITHUB_REF_NAME#v}" --notes-file notes.md --verify-tag

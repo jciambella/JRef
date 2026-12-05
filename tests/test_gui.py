@@ -22,7 +22,7 @@ import httpx  # noqa: E402
 import pymupdf  # noqa: E402
 from PySide6.QtCore import QMimeData, QSettings, Qt, QUrl  # noqa: E402
 from PySide6.QtGui import QGuiApplication  # noqa: E402
-from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox  # noqa: E402
+from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox  # noqa: E402
 
 from bibmanager.core import AppConfig, Author, Library, PaperMetadata  # noqa: E402
 from bibmanager.gui import theme  # noqa: E402
@@ -821,7 +821,7 @@ def test_window_title_and_about_use_the_new_name(window: MainWindow, monkeypatch
     shown: list[str] = []
     monkeypatch.setattr(QMessageBox, "exec", lambda box: shown.append(box.windowTitle() + "|" + box.text()) or 0)
     window.show_help()
-    assert shown and shown[0].startswith("About JRef|<h3>JRef 0.8.0</h3><p><b>Journal Reference Manager</b>")
+    assert shown and shown[0].startswith("About JRef|<h3>JRef 0.9.0</h3><p><b>Journal Reference Manager</b>")
     assert "Author: JC" in shown[0] and "j.c@outlook.com" in shown[0]
 
 
@@ -909,6 +909,171 @@ def test_search_for_author_from_the_context_menu(
     assert {window.proxy.index(r, 0).data(PAPER_ID_ROLE) for r in range(window.proxy.rowCount())} == {a}
     assert b in {p.id for p in library.papers()}
 
+
+
+def test_open_with_lists_the_registered_applications_and_the_chooser(
+    window: MainWindow, library: Library, make_pdf: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from PySide6.QtWidgets import QMenu
+
+    from bibmanager.gui import open_with
+    from bibmanager.gui.open_with import KIND_WINDOWS, AppHandler
+
+    a = _ingest(library, make_pdf, "Anand", year=2023)
+    plain = library.add_reference(meta("Rossi", year=2021)).paper.id  # no PDF: no "Open With"
+    window.reload_view()
+    sumatra = AppHandler("SumatraPDF", r"C:\SumatraPDF\SumatraPDF.exe", KIND_WINDOWS)
+    edge = AppHandler("Edge & co", r"C:\Edge\msedge.exe", KIND_WINDOWS)
+    launched: list[tuple[str, Path]] = []
+    chooser: list[tuple[Path, int]] = []
+    monkeypatch.setattr(open_with, "supports_registered_handlers", lambda: True)
+    monkeypatch.setattr(open_with, "has_system_chooser", lambda: True)
+    monkeypatch.setattr(open_with, "handlers_for", lambda path: [sumatra, edge] if path.suffix == ".pdf" else [])
+    monkeypatch.setattr(open_with, "launch", lambda handler, path: launched.append((handler.name, path)))
+    monkeypatch.setattr(open_with, "choose_and_open", lambda path, hwnd: chooser.append((path, hwnd)) or True)
+
+    def submenu(paper_ids: tuple[int, ...]) -> Any:
+        _select(window, *paper_ids)
+        menu = window.table_menu_for(window.selected_papers())
+        # (QAction.menu() of PySide6 6.9 returns a dead wrapper once the first one is gone)
+        found = [m for m in menu.findChildren(QMenu) if m.title() == "Open With"]
+        if found:
+            found[0].aboutToShow.emit()  # filled when it opens
+        return menu, (found[0] if found else None)
+
+    menu, with_menu = submenu((a,))
+    labels = [act.text() for act in menu.actions()]
+    assert labels[:3] == ["Open PDF", "Open With", "Show PDF in Folder"]
+    assert [act.text() for act in with_menu.actions()] == ["SumatraPDF", "Edge && co", "", "Choose Another App..."]
+    with_menu.actions()[0].trigger()
+    pdf = library.pdf_path(library.get_paper(a))
+    assert launched == [("SumatraPDF", pdf)] and library.get_paper(a).is_read
+    with_menu.actions()[-1].trigger()  # Windows' own "How do you want to open this file?"
+    assert chooser == [(pdf, int(window.winId()))]
+    window.act_open_with.trigger()  # File menu / command palette
+    assert len(chooser) == 2 and window.act_open_with in window.palette_actions()
+    assert submenu((plain,))[1] is None
+
+    def fail(handler: AppHandler, path: Path) -> None:
+        raise open_with.OpenWithError("SumatraPDF could not be started")
+
+    warnings: list[str] = []
+    monkeypatch.setattr(open_with, "launch", fail)
+    monkeypatch.setattr(QMessageBox, "warning", lambda _parent, _title, text, *a: warnings.append(text))
+    menu, with_menu = submenu((a,))
+    with_menu.actions()[0].trigger()
+    assert warnings == ["SumatraPDF could not be started"]
+
+    # macOS / Linux without registered handlers: pick a program once, then it is listed
+    program = Path(make_pdf()).with_name("okular")
+    program.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setattr(open_with, "supports_registered_handlers", lambda: False)
+    monkeypatch.setattr(open_with, "has_system_chooser", lambda: False)
+    monkeypatch.setattr(open_with, "launch", lambda handler, path: launched.append((handler.name, path)))
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args, **kw: (str(program), ""))
+    menu, with_menu = submenu((a,))
+    assert [act.text() for act in with_menu.actions()] == ["Other Application..."]
+    with_menu.actions()[0].trigger()
+    assert launched[-1] == ("okular", pdf)
+    menu, with_menu = submenu((a,))
+    assert [act.text() for act in with_menu.actions()] == ["okular", "", "Other Application..."]
+
+
+
+def test_add_references_by_doi_or_arxiv_id(
+    window: MainWindow, library: Library, make_pdf: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from bibmanager.core.extractor import parse_identifiers
+    from bibmanager.gui import dialogs
+    from bibmanager.gui.dialogs import AddByIdentifierDialog
+
+    known = _ingest(library, make_pdf, "Anand", year=2023, doi="10.1016/j.jmps.2023.105000")
+    folder = library.create_collection("Soft robotics")
+    project = folder.id
+    window.reload_tree(select=(NodeKind.FOLDER, project))
+    online: list[tuple[str, str]] = []
+
+    def lookup(*, doi: str = "", arxiv_id: str = "", title: str = "") -> tuple[Any, str]:
+        online.append((doi, arxiv_id))
+        if doi == "10.1007/s00205-019-01418-8":
+            return meta("Ogden", year=2019, doi=doi, title="Large deformations"), "Crossref"
+        if arxiv_id == "2301.01234":
+            return meta("Rossi", "Bianchi", year=2023, arxiv_id=arxiv_id, title="Mullins effect"), "arXiv"
+        if arxiv_id == "1712.00001":
+            raise RuntimeError("timed out")
+        return None, ""
+
+    monkeypatch.setattr(library.resolver, "lookup", lookup)
+    reports: list[Any] = []
+    monkeypatch.setattr(dialogs, "show_identifier_report", lambda parent, report: reports.append(report))
+    import bibmanager.gui.main_window as main_window_module
+
+    monkeypatch.setattr(main_window_module, "show_identifier_report", lambda parent, report: reports.append(report))
+
+    text = ("https://doi.org/10.1007/s00205-019-01418-8\narXiv:2301.01234v2\n10.1016/J.JMPS.2023.105000\n"
+            "10.9999/unknown.1\n1712.00001")  # fmt: skip
+    dialog = AddByIdentifierDialog(window, project="Soft robotics", clipboard=text)  # pre-filled from the clipboard
+    assert [str(i) for i in dialog.identifiers()] == [str(i) for i in parse_identifiers(text)]
+    assert dialog.status.text() == "Recognised: 3 DOIs and 2 arXiv IDs"
+    assert dialog.buttons.buttons()[0].text() == "Add 5"
+    dialog.deleteLater()
+
+    window.add_identifiers(parse_identifiers(text), project)
+    window.runner.wait_idle()
+    assert ("10.1016/j.jmps.2023.105000", "") not in online  # known DOI: no look-up
+    keys = {p.citation_key: p for p in library.papers()}
+    assert {"Ogden_2019", "Rossi_Bianchi_2023"} <= set(keys)
+    assert not keys["Ogden_2019"].has_pdf and keys["Rossi_Bianchi_2023"].meta.arxiv_id == "2301.01234"
+    in_project = {p.id for p in library.papers(project)}
+    assert {keys["Ogden_2019"].id, keys["Rossi_Bianchi_2023"].id, known} <= in_project  # known one linked too
+    (report,) = reports
+    assert sorted(report.added) == ["Ogden_2019", "Rossi_Bianchi_2023"]
+    assert report.known == [library.get_paper(known).citation_key]
+    assert report.not_found == ["10.9999/unknown.1"] and report.failed == ["arXiv:1712.00001: RuntimeError: timed out"]
+    assert set(window.selected_ids()) == {keys["Ogden_2019"].id, keys["Rossi_Bianchi_2023"].id, known}
+    assert {"Ogden_2019", "Rossi_Bianchi_2023"} <= set(bib_entries(library.bib.collection_path(folder.slug)))
+
+    reports.clear()  # the same DOI again: nothing new, no report box, just a note
+    window.add_identifiers(parse_identifiers("10.1007/s00205-019-01418-8"), None)
+    window.runner.wait_idle()
+    assert reports == [] and len(library.papers()) == len(keys)
+    assert window.act_add_identifier in window.palette_actions()
+
+def test_window_fits_a_portrait_screen(window: MainWindow, qapp: QApplication) -> None:
+    """A screen in portrait orientation at 150 % is 720 px wide: the window must be able to get that narrow."""
+    qapp.processEvents()
+    assert window.minimumSizeHint().width() <= 640  # 1277 px before the filter chips could wrap
+    window.resize(1400, 900)
+    qapp.processEvents()
+    wide_filters = window.filters.height()
+    assert not window.top_bar.compact and window.kbd_hint.isVisible() and window.breadcrumb.isVisible()
+    assert window.main_split.orientation() == Qt.Orientation.Horizontal  # list | reference sheet
+    switch = window.filters.view_buttons["table"].parentWidget()
+    assert switch.geometry().right() == window.filters.contentsRect().right()  # sort and Rows/Table on the right
+
+    window.resize(600, 900)
+    qapp.processEvents()
+    assert window.width() == 600
+    assert window.top_bar.compact and not window.kbd_hint.isVisible() and not window.breadcrumb.isVisible()
+    assert window.filters.height() > wide_filters  # the chips wrap onto more lines
+    assert window.main_split.orientation() == Qt.Orientation.Vertical  # the sheet below the list
+    chips = [window.filters.toggles[term] for term in window.filters.toggles] + [window.filters.sort_button, switch]
+    assert all(window.filters.contentsRect().contains(chip.geometry()) for chip in chips)
+
+    window.pages.setCurrentIndex(1)  # Study: notes above Ask AI
+    qapp.processEvents()
+    assert window.study.split.orientation() == Qt.Orientation.Vertical
+    window.resize(1400, 900)
+    qapp.processEvents()
+    assert window.study.split.orientation() == Qt.Orientation.Horizontal
+    window.pages.setCurrentIndex(0)
+    qapp.processEvents()
+    assert not window.top_bar.compact and window.main_split.orientation() == Qt.Orientation.Horizontal
+
+    screen = window.screen().availableGeometry()  # a window larger than the (rotated) screen is brought back
+    window.setGeometry(screen.left() + 200, screen.top() + 100, screen.width() + 300, screen.height() + 200)
+    window._fit_to_screen()
+    assert screen.contains(window.frameGeometry())
 
 # =========================================================================== sharing between devices (v0.6)
 def test_sharing_dialog_moves_the_library_to_the_pdf_folder_and_changes_of_a_phone_show_up(

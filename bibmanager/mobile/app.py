@@ -43,7 +43,7 @@ from kivy.uix.recycleview.views import RecycleDataViewBehavior
 from kivy.uix.screenmanager import NoTransition, Screen, ScreenManager
 from kivy.uix.textinput import TextInput
 
-from .. import APP_AUTHOR, APP_AUTHOR_EMAIL, APP_NAME, APP_SUBTITLE, __version__
+from .. import APP_AUTHOR, APP_AUTHOR_EMAIL, APP_NAME, APP_SUBTITLE, APP_URL, __version__
 from ..core import AppConfig, IngestStatus, Library, Paper
 from ..core.config import DEFAULT_CONTACT_EMAIL, REPO_CONFIG_PATH
 from ..core.extractor import clean_doi, find_arxiv_ids, find_dois
@@ -1328,7 +1328,8 @@ class JRefApp(App):
         s.email = self.settings.get("contact_email", "")
         s.about = (
             f"{APP_NAME} {__version__} — {APP_SUBTITLE}\nAuthor: {APP_AUTHOR}  ·  {APP_AUTHOR_EMAIL}\n"
-            "Local, file-first reference manager for LaTeX writing."
+            "Local, file-first reference manager for LaTeX writing.\n"
+            f"Free software under the GNU AGPL v3 or later, without any warranty. Source: {APP_URL}"
         )
         box = s.ids.links
         box.clear_widgets()

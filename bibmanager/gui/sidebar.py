@@ -452,7 +452,7 @@ class Shelf(QFrame):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("shelf")
-        self.setMinimumWidth(220)
+        self.setMinimumWidth(200)  # with the other panes: fits a portrait screen
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 16, 10, 12)
         layout.setSpacing(12)

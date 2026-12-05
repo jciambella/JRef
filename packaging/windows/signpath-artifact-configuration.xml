@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SignPath artifact configuration of the JRef project (paste it in SignPath: Project > Artifact configurations).
+     The release workflow uploads the installer as a GitHub artifact, which SignPath receives as a ZIP file:
+     the installer inside it gets an Authenticode signature. -->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <zip-file>
+    <pe-file path="JRef-*-Setup.exe" max-matches="1" product-name="JRef">
+      <authenticode-sign/>
+    </pe-file>
+  </zip-file>
+</artifact-configuration>

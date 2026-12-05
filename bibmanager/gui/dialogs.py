@@ -1,4 +1,5 @@
-"""Dialogs: view settings, Preferences / first-run welcome, Mendeley import, naming rule, ZIP export, About."""
+"""Dialogs: view settings, Preferences / first-run welcome, Mendeley import, add by DOI or arXiv ID, naming rule,
+ZIP export, About."""
 
 from __future__ import annotations
 
@@ -37,9 +38,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import APP_AUTHOR, APP_AUTHOR_EMAIL, APP_NAME, APP_SUBTITLE, __version__
+from .. import APP_AUTHOR, APP_AUTHOR_EMAIL, APP_NAME, APP_SUBTITLE, APP_URL, __version__
 from ..core.config import DEFAULT_CONTACT_EMAIL, AppConfig
 from ..core.export import ZipOptions, ZipPlan, ZipReport, format_size
+from ..core.extractor import Identifier, parse_identifiers
 from ..core.mendeley import (
     BibFileSummary,
     MendeleyImportOptions,
@@ -154,6 +156,7 @@ class PreferenceValues:
     extra_protected_words: tuple[str, ...]
     inbox_enabled: bool = True
     inbox_folder: Path | None = None
+    online_lookups: bool = True
 
 
 THEME_LABELS = (("system", "Use system setting"), ("light", "Light"), ("dark", "Dark"))
@@ -243,14 +246,21 @@ class PreferencesDialog(QDialog):
 
         online = QGroupBox("Online metadata (Crossref, arXiv, OpenAlex)")
         ov = QVBoxLayout(online)
+        self.online_lookups = QCheckBox("Look up the details of imported PDFs online")
+        self.online_lookups.setChecked(config.online_lookups)
+        self.online_lookups.setToolTip(
+            "Sends the DOI, arXiv ID or title found in the PDF to Crossref, arXiv and OpenAlex. Off: imports use "
+            "only what the PDF contains, to check in the Inbox. Look Up Metadata and Add by DOI still go online."
+        )
+        ov.addWidget(self.online_lookups)
         ov.addWidget(QLabel("Contact e-mail (optional)"))
         email = "" if config.contact_email == DEFAULT_CONTACT_EMAIL else config.contact_email
         self.email = QLineEdit(email)
         self.email.setPlaceholderText("name@university.edu")
         ov.addWidget(self.email)
         note = QLabel(
-            "Sent only to Crossref and OpenAlex in the User-Agent header, as their etiquette asks; it gives "
-            "faster, more reliable responses."
+            "Sent in the User-Agent header of the requests to Crossref, arXiv and OpenAlex, as Crossref's and "
+            "OpenAlex's etiquette asks; it gives faster, more reliable responses."
         )
         note.setObjectName("fieldLabel")
         note.setWordWrap(True)
@@ -309,6 +319,7 @@ class PreferencesDialog(QDialog):
             extra_protected_words=words,
             inbox_enabled=self.inbox_enabled.isChecked(),
             inbox_folder=Path(inbox).expanduser() if (inbox := self.inbox_folder.text().strip()) else None,
+            online_lookups=self.online_lookups.isChecked(),
         )
 
 
@@ -579,6 +590,93 @@ class MendeleyImportDialog(QDialog):
             index_fulltext=self.fulltext.isChecked(),
             database=Path(database) if database and Path(database).is_file() else None,
         )
+
+
+class AddByIdentifierDialog(QDialog):
+    """File > Add by DOI or arXiv ID: one or more identifiers (or their links) pasted or typed."""
+
+    def __init__(self, parent: QWidget | None, *, project: str | None, clipboard: str = "") -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Add by DOI or arXiv ID")
+        self.setWindowIcon(icons.app_icon())
+        self.setMinimumWidth(560)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 14)
+        layout.setSpacing(10)
+        where = f"the project <b>{escape(project)}</b>" if project else "the library"
+        intro = QLabel(
+            "Paste or type DOIs or arXiv IDs, one or more per line; links from doi.org and arxiv.org work too. "
+            f"The details are fetched from Crossref or arXiv and the references are added to {where}, without "
+            "a PDF: attach one later, or drop it on the row."
+        )
+        intro.setWordWrap(True)
+        intro.setTextFormat(Qt.TextFormat.RichText)
+        layout.addWidget(intro)
+        self.text = QPlainTextEdit()
+        self.text.setPlaceholderText(
+            "10.1016/j.jmps.2020.104159\narXiv:2301.01234\nhttps://doi.org/10.1007/s00205-019-01418-8"
+        )
+        self.text.setTabChangesFocus(True)
+        layout.addWidget(self.text, 1)
+        self.status = QLabel()
+        self.status.setObjectName("listInfo")  # muted, small
+        layout.addWidget(self.status)
+        self.buttons = _buttons("Add")
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        layout.addWidget(self.buttons)
+        self.text.textChanged.connect(self._update)
+        if parse_identifiers(clipboard):  # copied from a web page or an e-mail just before
+            self.text.setPlainText(clipboard.strip())
+            self.text.selectAll()
+        self._update()
+
+    def identifiers(self) -> list[Identifier]:
+        return parse_identifiers(self.text.toPlainText())
+
+    def _update(self) -> None:
+        found = self.identifiers()
+        dois = sum(1 for i in found if i.kind == "doi")
+        arxiv = len(found) - dois
+        parts = []
+        if dois:
+            parts.append(f"{dois} DOI" + ("s" if dois > 1 else ""))
+        if arxiv:
+            parts.append(f"{arxiv} arXiv ID" + ("s" if arxiv > 1 else ""))
+        self.status.setText(("Recognised: " + " and ".join(parts)) if found else "No DOI or arXiv ID recognised yet")
+        ok = self.buttons.buttons()[0]
+        ok.setEnabled(bool(found))
+        ok.setText(f"Add {len(found)}" if len(found) > 1 else "Add")
+
+
+@dataclass
+class IdentifierReport:
+    """Outcome of "Add by DOI or arXiv ID" (one entry per identifier)."""
+
+    added: list[str]  # citation keys
+    known: list[str]  # already in the library (linked to the project if one was chosen)
+    not_found: list[str]  # identifiers
+    failed: list[str]  # "identifier: message"
+
+
+def show_identifier_report(parent: QWidget | None, report: IdentifierReport) -> None:
+    lines = [f"Added: {len(report.added)}."]
+    if report.known:
+        lines.append(f"Already in the library: {len(report.known)} ({', '.join(report.known)}).")
+    details: list[str] = []
+    if report.not_found:
+        lines.append(f"Not found online: {len(report.not_found)} (see details).")
+        details += ["Not found (Crossref for DOIs, arXiv for arXiv IDs):", *report.not_found, ""]
+    if report.failed:
+        lines.append(f"Look-up failed: {len(report.failed)} (see details; check the internet connection).")
+        details += ["Failed:", *report.failed]
+    box = QMessageBox(parent)
+    box.setWindowTitle("Add by DOI or arXiv ID")
+    box.setIcon(QMessageBox.Icon.Warning if report.not_found or report.failed else QMessageBox.Icon.Information)
+    box.setText("\n".join(lines))
+    if details:
+        box.setDetailedText("\n".join(details))
+    box.exec()
 
 
 class FindPdfsDialog(QDialog):
@@ -964,6 +1062,8 @@ def show_about(parent: QWidget | None, library_root: Path) -> None:
         f"<h3>{APP_NAME} {__version__}</h3>"
         f"<p><b>{APP_SUBTITLE}</b><br>Local, file-first reference manager for LaTeX writing.</p>"
         f"<p>Author: {APP_AUTHOR} &middot; <a href='mailto:{APP_AUTHOR_EMAIL}'>{APP_AUTHOR_EMAIL}</a></p>"
+        f"<p>Free software under the GNU Affero General Public License, version 3 or later, without any warranty."
+        f" Source code: <a href='{APP_URL}'>{APP_URL.removeprefix('https://')}</a></p>"
         f"<p>Library: <code>{library_root}</code></p>"
         f"<table>{rows}</table>"
     )

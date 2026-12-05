@@ -2,23 +2,51 @@
 
 This guide covers installation, the library folder, and keeping the library in a cloud-synchronised folder
 (Dropbox, Google Drive, OneDrive, Qsync, Syncthing) so that it is backed up and available on other computers.
-Menu names refer to JRef 0.8.
+Menu names refer to JRef 0.9.
 
 ## 1. Install
 
-### Windows installer
+Download the package for your system from the
+[latest release](https://github.com/jciambella/JRef/releases/latest). Each one carries its own Python and
+libraries, so nothing else is needed. `SHA256SUMS.txt` on the same page lists the checksums of the files.
+
+### Windows
 
 Run `JRef-<version>-Setup.exe`. It installs for the current user in `%LOCALAPPDATA%\Programs\JRef` (no
-administrator rights), creates a Start-menu shortcut and carries its own Python, so nothing else is needed.
+administrator rights) and creates a Start-menu shortcut; *Settings ▸ Apps* uninstalls it (your library and
+settings stay). Close JRef before installing a newer version: the installer asks you to. Until the installer is
+signed (see the [code signing policy](code-signing-policy.md)), Windows SmartScreen may say *"Windows protected
+your PC"*: click **More info ▸ Run anyway**.
 
-The installer is built from this repository on Linux or Windows:
+### macOS (12 Monterey or later)
+
+Open `JRef-<version>-macOS-arm64.dmg` (Apple silicon: M1 and later) or `JRef-<version>-macOS-x86_64.dmg`
+(Intel) and drag **JRef** onto **Applications**. The app is not notarised by Apple (that needs a paid Apple
+developer account), so the first start is refused: open **System Settings ▸ Privacy & Security**, scroll down
+to the message about JRef and click **Open Anyway**, then confirm. Later starts work normally. To uninstall,
+drag JRef from Applications to the Bin.
+
+### Ubuntu (22.04 or later) and Debian-based systems
 
 ```bash
-python packaging/windows/build_windows.py      # writes dist/JRef-<version>-Setup.exe
+sudo apt install ./jref_<version>_amd64.deb     # in the folder of the download; installs the Qt libraries it needs
+jref                                            # or JRef in the applications menu
+sudo apt remove jref                            # uninstall (the library and settings stay)
 ```
 
-The build machine needs Python 3.11+ with PySide6, `py-rattler`, `pip`, Pillow and NSIS (`makensis`); see the
-docstring of `build_windows.py` for details.
+### Building the packages
+
+GitHub Actions builds all of them for every tag `v*` (`.github/workflows/release.yml`). By hand, on the system
+they are for:
+
+```bash
+python packaging/windows/build_windows.py      # Windows installer, on Linux or Windows: dist/JRef-<version>-Setup.exe
+pip install -r packaging/desktop/requirements-desktop.txt
+python packaging/desktop/build_desktop.py --smoke-test    # macOS: .dmg; Linux: .deb (in dist/)
+```
+
+The Windows build needs Python 3.11+ with PySide6, `py-rattler`, `pip`, Pillow and NSIS (`makensis`); see the
+docstrings of the two scripts for details.
 
 ### From source (Windows, macOS, Linux)
 

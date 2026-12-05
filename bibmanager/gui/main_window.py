@@ -18,12 +18,15 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import (
+    QEvent,
+    QFileInfo,
     QItemSelection,
     QItemSelectionModel,
     QModelIndex,
     QObject,
     QPoint,
     QProcess,
+    QRect,
     QSettings,
     QSize,
     QStringListModel,
@@ -47,12 +50,15 @@ from PySide6.QtGui import (
     QKeySequence,
     QMouseEvent,
     QResizeEvent,
+    QScreen,
+    QShowEvent,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QCompleter,
     QFileDialog,
+    QFileIconProvider,
     QFrame,
     QHBoxLayout,
     QHeaderView,
@@ -76,7 +82,7 @@ from PySide6.QtWidgets import (
 from .. import APP_NAME, APP_SUBTITLE
 from ..core.config import user_config_path
 from ..core.export import ZipOptions, ZipPlan, ZipReport
-from ..core.extractor import pdf_outline
+from ..core.extractor import Identifier, pdf_outline
 from ..core.inbox import InboxWatcher
 from ..core.library import DuplicateDoiError, ForeignBibFileError, IngestResult, IngestStatus, Library, LibraryError
 from ..core.manuscript import CitationScan, ManuscriptCheck, compare, manuscript_folder, scan_citations
@@ -84,10 +90,12 @@ from ..core.mendeley import MendeleyImportPlan, MendeleyImportReport, default_me
 from ..core.models import Attachment, Collection, Paper, split_list_field
 from ..core.query import SCOPE_LABELS, SCOPES, SYNTAX_HELP, Query, parse_query
 from ..core.secrets import KeyStore
-from . import icons, theme
+from . import icons, open_with, theme
 from .dialogs import (
+    AddByIdentifierDialog,
     DeviceSyncDialog,
     FindPdfsDialog,
+    IdentifierReport,
     MendeleyImportDialog,
     PreferencesDialog,
     ViewSettingsDialog,
@@ -95,11 +103,13 @@ from .dialogs import (
     confirm_naming_rule,
     show_about,
     show_attach_report,
+    show_identifier_report,
     show_import_report,
     show_zip_report,
 )
 from .filters import FilterBar, ViewHeader
 from .inspector import ReferenceSheet
+from .layouts import AdaptiveSplitter
 from .paper_model import (
     COLUMN_NAMES,
     DEFAULT_HIDDEN,
@@ -155,6 +165,9 @@ SORTS: dict[str, tuple[str, Col, Qt.SortOrder]] = {
     "key": ("Citation key, A to Z", Col.CITATION_KEY, Qt.SortOrder.AscendingOrder),
 }
 DEFAULT_SORT = "added"
+LIST_BESIDE_SHEET_WIDTH = 720  # narrower: the reference sheet goes below the list
+SEARCH_MIN_WIDTH = 160  # with the other minimums, the window fits a 720 px wide screen (portrait, 150 %)
+OPEN_WITH_REMEMBERED = 6  # applications chosen with "Other Application..." (macOS, Linux) listed in "Open With"
 
 
 # --------------------------------------------------------------------------- reference list
@@ -315,6 +328,89 @@ def _plain(text: str) -> str:
     return text.replace("&&", "\0").replace("&", "").replace("\0", "&").removesuffix("...").strip()
 
 
+@dataclasses.dataclass
+class _IdentifierBatch:
+    """One "Add by DOI or arXiv ID" request: the look-ups still running and what came back."""
+
+    remaining: int
+    folder: int | None
+    report: IdentifierReport
+    ids: list[int] = dataclasses.field(default_factory=list)
+
+
+# --------------------------------------------------------------------------- top bar
+class TopBar(QWidget):
+    """Breadcrumb, search box and commands above the list.
+
+    Narrower than its full content (a screen in portrait orientation), it hides the breadcrumb and the "Ctrl K"
+    hint and shows the Import button without its label, instead of imposing a minimum width on the whole window.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setObjectName("topBar")
+        self.compact = False
+        self._optional: list[QWidget] = []
+        self._labelled: QToolButton | None = None
+        self._full_min = 0
+        self._compact_min = 0
+        self._measuring = False
+
+    def set_responsive(self, optional: list[QWidget], labelled: QToolButton) -> None:
+        self._optional, self._labelled = optional, labelled
+        self._measure()
+
+    def _apply(self, compact: bool) -> None:
+        self.compact = compact
+        for widget in self._optional:
+            widget.setVisible(not compact)
+        if self._labelled is not None:
+            self._labelled.setToolButtonStyle(
+                Qt.ToolButtonStyle.ToolButtonIconOnly if compact else Qt.ToolButtonStyle.ToolButtonTextBesideIcon
+            )
+        layout = self.layout()
+        if layout is not None:
+            layout.invalidate()
+
+    def _measure(self) -> None:
+        layout = self.layout()
+        if layout is None or self._labelled is None or self._measuring:
+            return
+        self._measuring = True
+        try:
+            current = self.compact
+            self._apply(False)
+            self._full_min = layout.minimumSize().width()
+            self._apply(True)
+            self._compact_min = layout.minimumSize().width()
+            self._apply(current)
+        finally:
+            self._measuring = False
+        self.updateGeometry()
+        self._update_mode()
+
+    def _update_mode(self) -> None:
+        if self._full_min and not self._measuring:
+            compact = self.width() < self._full_min
+            if compact != self.compact:
+                self._apply(compact)
+
+    def minimumSizeHint(self) -> QSize:
+        hint = super().minimumSizeHint()
+        if self._compact_min:
+            hint.setWidth(min(hint.width(), self._compact_min))
+        return hint
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._update_mode()
+
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):  # theme: other text widths
+            QTimer.singleShot(0, self._measure)
+
+
 # --------------------------------------------------------------------------- main window
 class MainWindow(QMainWindow):
     libraryChangeRequested = Signal(object)  # AppConfig of the library to open instead
@@ -368,7 +464,8 @@ class MainWindow(QMainWindow):
 
         self.setWindowTitle(f"{APP_NAME} — {APP_SUBTITLE}")
         self.setWindowIcon(icons.app_icon())
-        self.resize(1480, 920)
+        self.resize(1480, 920)  # first start; _fit_to_screen() shrinks it on a smaller screen
+        self._watched_screen: QScreen | None = None
         self._create_actions()
         self._create_menus()
         self._create_panes()
@@ -416,6 +513,8 @@ class MainWindow(QMainWindow):
         table_only = Qt.ShortcutContext.WidgetWithChildrenShortcut
         self.act_add_files = a("Import PDFs...", self.add_files_dialog, shortcut="Ctrl+O",
                                tip="Import PDF files into the library (Ctrl+O)")  # fmt: skip
+        self.act_add_identifier = a("Add by DOI or arXiv ID...", self.add_by_identifier, shortcut="Ctrl+Shift+D",
+                                    tip="Add references by DOI or arXiv ID, without a PDF (Ctrl+Shift+D)")  # fmt: skip
         self.act_add_primary = QAction("Import PDFs", self)
         self.act_add_primary.setToolTip("Import PDF files into the library (Ctrl+O)")
         self.act_add_primary.triggered.connect(lambda _checked=False: self.add_files_dialog())
@@ -434,6 +533,8 @@ class MainWindow(QMainWindow):
                                  tip="Preferences: library folder, theme, contact e-mail")  # fmt: skip
         self.act_quit = a("Quit", self.close, shortcut=QKeySequence.StandardKey.Quit)
         self.act_open = a("Open PDF", self.open_selected, shortcut="Return", context=table_only)
+        self.act_open_with = a("Open PDF With...", self.open_selected_with_chooser,
+                               tip="Open the PDF with another application; the default one stays")  # fmt: skip
         self.act_show_in_folder = a("Show PDF in Folder", self.show_selected_in_folder)
         self.act_copy_cite = a("Copy \\cite{...}", self.copy_citation, shortcut="Ctrl+Shift+C")
         self.act_copy_bibtex = a("Copy BibTeX Entry", self.copy_bibtex, shortcut="Ctrl+Shift+B")
@@ -486,8 +587,9 @@ class MainWindow(QMainWindow):
     def _create_menus(self) -> None:
         bar = self.menuBar()
         file_menu = bar.addMenu("&File")
-        for item in (self.act_add_files, self.act_add_folder, self.act_import_mendeley, None, self.act_new_folder,
-                     self.act_export_zip, None, self.act_open, self.act_show_in_folder, None,
+        for item in (self.act_add_files, self.act_add_folder, self.act_add_identifier, self.act_import_mendeley, None,
+                     self.act_new_folder,
+                     self.act_export_zip, None, self.act_open, self.act_open_with, self.act_show_in_folder, None,
                      self.act_quit):  # fmt: skip
             file_menu.addSeparator() if item is None else file_menu.addAction(item)
         edit_menu = bar.addMenu("&Edit")
@@ -517,8 +619,9 @@ class MainWindow(QMainWindow):
     def palette_actions(self) -> list[QAction]:
         """Actions offered by the command palette (search box text starting with ">")."""
         return [
-            self.act_add_files, self.act_add_folder, self.act_import_mendeley, self.act_new_folder,
-            self.act_export_zip, self.act_copy_cite, self.act_copy_bibtex, self.act_open, self.act_show_in_folder,
+            self.act_add_files, self.act_add_folder, self.act_add_identifier, self.act_import_mendeley,
+            self.act_new_folder, self.act_export_zip, self.act_copy_cite, self.act_copy_bibtex, self.act_open,
+            self.act_open_with, self.act_show_in_folder,
             self.act_lookup, self.act_verify, self.act_study, self.act_attach_pdf, self.act_add_supplements,
             self.act_sync, self.act_find_pdfs, self.act_apply_naming, self.act_share, self.act_sync_devices,
             self.act_save_search, self.act_view_rows, self.act_view_table, self.act_edit_settings,
@@ -537,23 +640,23 @@ class MainWindow(QMainWindow):
         return card
 
     def _create_top_bar(self) -> QWidget:
-        bar = QWidget()
-        bar.setObjectName("topBar")
+        bar = self.top_bar = TopBar()
         row = QHBoxLayout(bar)
         row.setContentsMargins(24, 12, 24, 12)
         row.setSpacing(12)
         self.breadcrumb = QLabel()
         self.breadcrumb.setObjectName("breadcrumb")
         self.breadcrumb.setTextFormat(Qt.TextFormat.RichText)
+        self.breadcrumb.setMinimumWidth(48)  # a long project name is cut instead of widening the window
         row.addWidget(self.breadcrumb)
         row.addStretch(1)
         self.search = QLineEdit()
         self.search.setObjectName("searchBox")
-        self.search.setMinimumWidth(360)
+        self.search.setMinimumWidth(SEARCH_MIN_WIDTH)
         self.search.setMaximumWidth(600)
         self.search.setClearButtonEnabled(True)
         row.addWidget(self.search, 3)
-        kbd = QLabel("Ctrl K")
+        kbd = self.kbd_hint = QLabel("Ctrl K")
         kbd.setObjectName("kbd")
         kbd.setToolTip("Ctrl+K: search, or type > to run a command")
         row.addWidget(kbd)
@@ -593,6 +696,7 @@ class MainWindow(QMainWindow):
         add_menu = QMenu(self)
         add_menu.addAction(self.act_add_files)
         add_menu.addAction(self.act_add_folder)
+        add_menu.addAction(self.act_add_identifier)
         add_menu.addSeparator()
         add_menu.addAction(self.act_import_mendeley)
         self.import_button = QToolButton()
@@ -609,6 +713,7 @@ class MainWindow(QMainWindow):
         self.settings_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
         self.settings_button.setIconSize(QSize(18, 18))
         row.addWidget(self.settings_button)
+        bar.set_responsive([self.breadcrumb, kbd], self.import_button)
         return bar
 
     def _create_panes(self) -> None:
@@ -666,7 +771,8 @@ class MainWindow(QMainWindow):
 
         self.inspector = ReferenceSheet()
         self.sheet = self.inspector
-        self.main_split = QSplitter(Qt.Orientation.Horizontal)
+        # list | reference sheet; the sheet goes below the list when narrower than this (portrait screen)
+        self.main_split = AdaptiveSplitter(side_by_side=LIST_BESIDE_SHEET_WIDTH, stacked_share=0.45)
         self.main_split.addWidget(self._card(list_header, self.table, margins=(1, 1, 1, 6)))
         self.main_split.addWidget(self._card(self.inspector, margins=(1, 1, 1, 1)))
         self.main_split.setStretchFactor(0, 1)
@@ -911,6 +1017,51 @@ class MainWindow(QMainWindow):
         kind, cid = self.node
         s.setValue("view/node", f"{kind}:{cid}" if cid is not None else str(kind))
         s.sync()
+
+    # ------------------------------------------------------------------ screen changes
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        handle = self.windowHandle()
+        if handle is not None and self._watched_screen is None:
+            handle.screenChanged.connect(self._watch_screen)
+            self._watch_screen(handle.screen())
+
+    def _watch_screen(self, screen: QScreen | None) -> None:
+        """Follow the screen the window is on: rotation (portrait / landscape) changes its geometry."""
+        if self._watched_screen is not None:
+            try:
+                self._watched_screen.geometryChanged.disconnect(self._on_screen_geometry)
+            except (RuntimeError, TypeError):  # the screen was unplugged
+                pass
+        self._watched_screen = screen
+        if screen is not None:
+            screen.geometryChanged.connect(self._on_screen_geometry)
+            self._fit_to_screen()
+
+    def _on_screen_geometry(self, _geometry: QRect) -> None:
+        QTimer.singleShot(0, self._fit_to_screen)  # after Windows has moved the window itself
+
+    def _fit_to_screen(self) -> None:
+        """Keep a normal (not maximised) window inside the available area of its screen.
+
+        Windows sizes maximised windows itself; a normal window larger than a rotated screen, or restored from a
+        session on a bigger monitor, is shrunk and moved back into view.
+        """
+        screen = self.screen()
+        if screen is None or self.isMaximized() or self.isFullScreen() or self.isMinimized():
+            return
+        area = screen.availableGeometry()
+        frame, inner = self.frameGeometry(), self.geometry()
+        if area.contains(frame):
+            return
+        extra_w, extra_h = frame.width() - inner.width(), frame.height() - inner.height()
+        minimum = self.minimumSizeHint().expandedTo(self.minimumSize())
+        width = max(minimum.width(), min(inner.width(), area.width() - extra_w))
+        height = max(minimum.height(), min(inner.height(), area.height() - extra_h))
+        self.resize(width, height)
+        left = min(max(frame.left(), area.left()), area.left() + max(0, area.width() - width - extra_w))
+        top = min(max(frame.top(), area.top()), area.top() + max(0, area.height() - height - extra_h))
+        self.move(left, top)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         focus = QApplication.focusWidget()
@@ -1392,19 +1543,118 @@ class MainWindow(QMainWindow):
 
     def open_selected(self) -> None:
         for paper in self.selected_papers()[:10]:
-            path = self.library.pdf_path(paper)
-            if path is None:
+            if self.library.pdf_path(paper) is None:
                 if paper.meta.url or paper.meta.doi:
                     self._open_url(paper.meta.url or f"https://doi.org/{paper.meta.doi}")
                 else:
                     self.notify(f"{paper.citation_key} has no PDF")
                 continue
-            if not path.exists():
-                where = "at its linked location" if paper.pdf_linked else "from the library"
-                QMessageBox.warning(self, "File not found", f"The PDF is missing {where}:\n{path}")
+            path = self._existing_pdf(paper)
+            if path is None:
                 continue
             self._launch(QUrl.fromLocalFile(str(path)))
             self._refresh_paper(self.library.mark_opened(paper.id))
+
+    def _existing_pdf(self, paper: Paper) -> Path | None:
+        """The PDF of ``paper`` on this computer; None (after a warning if the file is missing) otherwise."""
+        path = self.library.pdf_path(paper)
+        if path is None:
+            return None
+        if not path.exists():
+            where = "at its linked location" if paper.pdf_linked else "from the library"
+            QMessageBox.warning(self, "File not found", f"The PDF is missing {where}:\n{path}")
+            return None
+        return path
+
+    # ------------------------------------------------------------------ open with another application
+    def _fill_open_with_menu(self, menu: QMenu) -> None:
+        """Submenu "Open With": the applications registered for PDFs, then the chooser (filled when shown)."""
+        menu.clear()
+        sample = next((p for p in self.selected_papers() if p.has_pdf), None)
+        path = self.library.pdf_path(sample) if sample is not None else None
+        handlers: list[open_with.AppHandler] = []
+        if path is not None and open_with.supports_registered_handlers():
+            try:
+                handlers = open_with.handlers_for(path)
+            except Exception:  # never let a broken registration break the context menu
+                log.exception("Cannot list the applications registered for %s", path.suffix)
+        known = {h.ident.casefold() for h in handlers}
+        if not open_with.has_system_chooser():  # applications picked before with "Other Application..."
+            handlers += [
+                open_with.application_handler(program)
+                for program in self._chosen_applications()
+                if program.casefold() not in known
+            ]
+        provider = QFileIconProvider()
+        for handler in handlers:
+            self._menu_action(menu, handler.name.replace("&", "&&"), partial(self.open_selected_with, handler),
+                              self._handler_icon(handler, provider))  # fmt: skip
+        if handlers:
+            menu.addSeparator()
+        label = "Choose Another App..." if open_with.has_system_chooser() else "Other Application..."
+        self._menu_action(menu, label, self.open_selected_with_chooser)
+
+    @staticmethod
+    def _handler_icon(handler: open_with.AppHandler, provider: QFileIconProvider) -> QIcon | None:
+        if handler.kind == open_with.KIND_XDG and handler.icon:
+            icon = QIcon(handler.icon) if os.path.isabs(handler.icon) else QIcon.fromTheme(handler.icon)
+            return None if icon.isNull() else icon
+        source = handler.icon or (handler.ident if handler.kind == open_with.KIND_APPLICATION else "")
+        if source and os.path.exists(source):
+            icon = provider.icon(QFileInfo(source))
+            return None if icon.isNull() else icon
+        return None
+
+    def open_selected_with(self, handler: open_with.AppHandler) -> None:
+        for paper in self.selected_papers()[:10]:
+            path = self._existing_pdf(paper)
+            if path is None:
+                continue
+            try:
+                open_with.launch(handler, path)
+            except open_with.OpenWithError as exc:
+                QMessageBox.warning(self, "Open With", str(exc))
+                return
+            self._refresh_paper(self.library.mark_opened(paper.id))
+
+    def open_selected_with_chooser(self) -> None:
+        """Windows: the system's "How do you want to open this file?"; elsewhere: pick a program."""
+        papers = [p for p in self.selected_papers() if p.has_pdf]
+        if not papers:
+            self.notify("The selected reference has no PDF")
+            return
+        if open_with.has_system_chooser():
+            path = self._existing_pdf(papers[0])  # the dialog handles one file
+            if path is None:
+                return
+            try:
+                opened = open_with.choose_and_open(path, int(self.winId()))
+            except open_with.OpenWithError as exc:
+                QMessageBox.warning(self, "Open With", str(exc))
+                return
+            if opened:
+                self._refresh_paper(self.library.mark_opened(papers[0].id))
+            return
+        program = self._pick_application()
+        if program:
+            self._remember_application(program)
+            self.open_selected_with(open_with.application_handler(program))
+
+    def _pick_application(self) -> str:
+        if sys.platform == "darwin":
+            start, pattern = "/Applications", "Applications (*.app)"
+        else:
+            start, pattern = ("/usr/bin" if os.path.isdir("/usr/bin") else str(Path.home())), "All files (*)"
+        program, _ = QFileDialog.getOpenFileName(self, "Open PDF With", start, pattern)
+        return program
+
+    def _chosen_applications(self) -> list[str]:
+        text = str(self.settings.value("openWith/applications", "") or "")
+        return [line for line in text.splitlines() if line.strip() and os.path.exists(line)]
+
+    def _remember_application(self, program: str) -> None:
+        programs = [program] + [p for p in self._chosen_applications() if p != program]
+        self.settings.setValue("openWith/applications", "\n".join(programs[:OPEN_WITH_REMEMBERED]))
 
     def show_selected_in_folder(self) -> None:
         papers = self.selected_papers()
@@ -1874,6 +2124,72 @@ class MainWindow(QMainWindow):
     def _schedule_reload(self) -> None:
         self._reload_timer.start()
 
+    # ================================================================== add by DOI or arXiv ID
+    def add_by_identifier(self) -> None:
+        folder = self._target_folder()
+        project = self.tree.collection_name(folder) if folder is not None else None
+        dialog = AddByIdentifierDialog(self, project=project, clipboard=QGuiApplication.clipboard().text())
+        if dialog.exec() == AddByIdentifierDialog.DialogCode.Accepted:
+            self.add_identifiers(dialog.identifiers(), folder)
+
+    def add_identifiers(self, identifiers: list[Identifier], folder: int | None) -> None:
+        """Look each identifier up in the pool (Crossref / arXiv), add the records on the GUI thread."""
+        if not identifiers:
+            return
+        batch = _IdentifierBatch(len(identifiers), folder, IdentifierReport([], [], [], []))
+        self.notify(f"Looking up {len(identifiers)} identifier(s) online...")
+        for ident in identifiers:
+            known = self.library.db.get_paper_by_doi(ident.value) if ident.kind == "doi" else None
+            if known is not None:  # no need to go online
+                if folder is not None:
+                    self.library.add_to_collection(known.id, folder)
+                batch.report.known.append(known.citation_key)
+                batch.ids.append(known.id)
+                self._identifier_done(batch)
+                continue
+            self.runner.submit(
+                self.library.resolver.lookup,
+                doi=ident.value if ident.kind == "doi" else "",
+                arxiv_id=ident.value if ident.kind == "arxiv" else "",
+                on_done=partial(self._on_identifier_found, batch, ident),
+                on_error=partial(self._on_identifier_failed, batch, ident),
+            )
+
+    def _on_identifier_found(self, batch: _IdentifierBatch, ident: Identifier, result: Any) -> None:
+        meta, _source = result
+        if meta is None:
+            batch.report.not_found.append(str(ident))
+        else:
+            try:
+                added = self.library.add_reference(meta, batch.folder)
+            except (LibraryError, ValueError) as exc:
+                batch.report.failed.append(f"{ident}: {exc}")
+            else:
+                new = added.status is IngestStatus.IMPORTED
+                (batch.report.added if new else batch.report.known).append(added.paper.citation_key)
+                batch.ids.append(added.paper.id)
+        self._identifier_done(batch)
+
+    def _on_identifier_failed(self, batch: _IdentifierBatch, ident: Identifier, message: str) -> None:
+        batch.report.failed.append(f"{ident}: {message}")
+        self._identifier_done(batch)
+
+    def _identifier_done(self, batch: _IdentifierBatch) -> None:
+        batch.remaining -= 1
+        if batch.remaining:
+            return
+        report = batch.report
+        self.reload_tree()
+        self.reload_view()
+        if batch.ids:
+            self.select_ids(batch.ids)
+        if report.not_found or report.failed or (report.known and len(report.known) + len(report.added) > 1):
+            show_identifier_report(self, report)
+        elif report.added:
+            self.notify("Added " + ", ".join(report.added))
+        else:
+            self.notify("Already in the library: " + ", ".join(report.known))
+
     # ================================================================== Mendeley import, naming rule
     def import_mendeley_dialog(self) -> None:
         if self.mendeley.running:
@@ -2192,12 +2508,21 @@ class MainWindow(QMainWindow):
         return ordered
 
     def _table_menu(self, pos: QPoint) -> None:
-        papers = self.selected_papers()
+        menu = self.table_menu_for(self.selected_papers())
+        if menu is not None:
+            menu.exec(self.table.viewport().mapToGlobal(pos))
+            menu.deleteLater()  # parented to the window: would otherwise live until it closes
+
+    def table_menu_for(self, papers: list[Paper]) -> QMenu | None:
+        """Context menu of the selected references (``_table_menu`` only shows it)."""
         if not papers:
-            return
+            return None
         ids = [p.id for p in papers]
         menu = QMenu(self)
         menu.setDefaultAction(self._menu_action(menu, "Open PDF", self.open_selected))
+        if any(p.has_pdf for p in papers):
+            with_menu = menu.addMenu("Open With")
+            with_menu.aboutToShow.connect(partial(self._fill_open_with_menu, with_menu))
         self._menu_action(menu, "Show PDF in Folder", self.show_selected_in_folder)
         menu.addSeparator()
         menu.addAction(self.act_copy_cite)
@@ -2252,7 +2577,7 @@ class MainWindow(QMainWindow):
             self._menu_action(menu, "Copy Linked PDF into Library Storage", partial(self.store_linked, linked))
         menu.addSeparator()
         menu.addAction(self.act_delete)
-        menu.exec(self.table.viewport().mapToGlobal(pos))
+        return menu
 
     def _fill_search_menu(self, menu: QMenu, paper: Paper) -> None:
         """ "More like this": author / journal / year / tag queries for the clicked document."""
@@ -2359,6 +2684,7 @@ class MainWindow(QMainWindow):
         for action, icon in (
             (self.act_add_primary, icons.add(on_accent=True)),
             (self.act_add_files, icons.document()),
+            (self.act_add_identifier, icons.open_link()),
             (self.act_new_folder, icons.folder_add()),
             (self.act_remove_folder, icons.folder_remove()),
             (self.act_sync, icons.sync()),
@@ -2406,6 +2732,7 @@ class MainWindow(QMainWindow):
             extra_protected_words=values.extra_protected_words,
             inbox_enabled=values.inbox_enabled,
             inbox_folder=values.inbox_folder,
+            online_lookups=values.online_lookups,
         )
         new.save_user_settings(self.user_config)
         self.settings.setValue("view/theme", values.theme_mode)
@@ -2419,6 +2746,7 @@ class MainWindow(QMainWindow):
             self.restart_inbox()
         if self.library._resolver is not None:
             self.library._resolver.user_agent = new.user_agent
+            self.library._resolver.online = new.online_lookups
         if new.protected_words != old.protected_words:
             self.library.bib.protected_words = new.protected_words
             self.library.sync_all_bibs()

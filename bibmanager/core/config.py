@@ -113,6 +113,9 @@ class AppConfig:
     contact_email: str = DEFAULT_CONTACT_EMAIL
     http_timeout_s: float = 15.0
     openalex_min_title_similarity: float = 0.85
+    # Look up imported PDFs on Crossref / arXiv / OpenAlex. Off: imports use only what the PDF contains;
+    # look-ups the user asks for (Look Up Metadata, Add by DOI or arXiv ID) still go online. See docs/privacy.md.
+    online_lookups: bool = True
     write_master_bib: bool = True
     include_abstract_in_bib: bool = False
     extra_protected_words: tuple[str, ...] = ()  # user additions (Preferences), merged into protected_words
@@ -194,6 +197,7 @@ class AppConfig:
             contact_email=str(network.get("contact_email", DEFAULT_CONTACT_EMAIL)),
             http_timeout_s=float(network.get("timeout_s", 15.0)),
             openalex_min_title_similarity=float(network.get("openalex_min_title_similarity", 0.85)),
+            online_lookups=bool(network.get("online_lookups", True)),
             write_master_bib=bool(bibtex.get("write_master", True)),
             include_abstract_in_bib=bool(bibtex.get("include_abstract", False)),
             extra_protected_words=tuple(data.get("extra_protected_words") or ()),
@@ -251,7 +255,7 @@ class AppConfig:
         return {
             "library_root": str(self.library_root),
             "import_mode": self.import_mode,
-            "network": {"contact_email": self.contact_email},
+            "network": {"contact_email": self.contact_email, "online_lookups": self.online_lookups},
             "extra_protected_words": list(self.extra_protected_words),
             "inbox": {
                 "enabled": self.inbox_enabled,

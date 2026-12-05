@@ -117,6 +117,54 @@ def find_arxiv_ids(text: str) -> list[str]:
     return list(dict.fromkeys(aid for _, aid in sorted(hits)))
 
 
+# A bare arXiv identifier typed or pasted on its own (no "arXiv:" cue), not part of a longer token or a DOI.
+_BARE_ARXIV = re.compile(
+    r"(?<![\w./-])(\d\d(?:0[1-9]|1[0-2])\.\d{4,5}|[a-z][a-z\-]*(?:\.[A-Za-z]{2})?/\d{7})(?:v\d+)?(?![\w/.-])",
+    re.IGNORECASE,  # new style: YYMM.NNNNN (MM = month); old style: archive[.SC]/YYMMNNN
+)
+_ARXIV_DOI = re.compile(r"^10\.48550/arxiv\.(.+)$", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class Identifier:
+    """A DOI or an arXiv ID entered by the user ("Add by DOI or arXiv ID")."""
+
+    kind: str  # "doi" | "arxiv"
+    value: str
+
+    def __str__(self) -> str:
+        return self.value if self.kind == "doi" else f"arXiv:{self.value}"
+
+
+def parse_identifiers(text: str) -> list[Identifier]:
+    """DOIs and arXiv IDs in pasted text, in order of appearance, each once.
+
+    Accepts bare identifiers, ``doi:`` / ``arXiv:`` prefixes and doi.org / arxiv.org links, one or many per line.
+    arXiv's own DOIs (``10.48550/arXiv.<id>``) are registered with DataCite, not Crossref: they become arXiv IDs.
+    """
+    text = text or ""
+    found: list[tuple[int, Identifier]] = []
+    taken: list[tuple[int, int]] = []
+    for match in DOI_PATTERN.finditer(text):
+        doi = clean_doi(match.group())
+        if "/" not in doi or len(doi.split("/", 1)[1]) < 2:
+            continue
+        taken.append(match.span())
+        arxiv = _ARXIV_DOI.match(doi)
+        found.append((match.start(), Identifier("arxiv", arxiv.group(1)) if arxiv else Identifier("doi", doi)))
+    for pattern in (*_ARXIV_PATTERNS, _BARE_ARXIV):
+        for match in pattern.finditer(text):
+            start, end = match.span(1)
+            if any(a <= start < b for a, b in taken):
+                continue  # inside a DOI (10.1007/hep-th/9901001) or already matched with its "arXiv:" cue
+            taken.append((start, end))
+            found.append((start, Identifier("arxiv", match.group(1))))
+    seen: dict[tuple[str, str], Identifier] = {}
+    for _, ident in sorted(found, key=lambda item: item[0]):
+        seen.setdefault((ident.kind, ident.value.casefold()), ident)
+    return list(seen.values())
+
+
 def arxiv_id_from_filename(filename: str) -> str | None:
     match = _ARXIV_FILENAME.fullmatch(Path(filename).stem) if filename else None
     return match.group(1) if match else None
@@ -440,9 +488,11 @@ class MetadataResolver:
         timeout: float = 15.0,
         min_title_similarity: float = 0.85,
         client: httpx.Client | None = None,
+        online: bool = True,
     ) -> None:
         self.user_agent = user_agent
         self.min_title_similarity = min_title_similarity
+        self.online = online  # False: resolve() (automatic, on import) stays offline; lookup() still works
         self._client = client or httpx.Client(timeout=timeout, follow_redirects=True)
         self._owns_client = client is None
 
@@ -453,6 +503,7 @@ class MetadataResolver:
             timeout=config.http_timeout_s,
             min_title_similarity=config.openalex_min_title_similarity,
             client=client,
+            online=getattr(config, "online_lookups", True),
         )
 
     def close(self) -> None:
@@ -586,6 +637,9 @@ class MetadataResolver:
             result.log.append(f"resolved via {source}")
             return result
 
+        if not self.online:  # Preferences: no online look-ups on import -> the PDF's own details, to review
+            result.log.append("online look-ups are turned off")
+            return result
         unverified: PaperMetadata | None = None
         for doi in primary_dois[:3]:
             meta = self.fetch_crossref(doi)
