@@ -79,7 +79,10 @@ def launch(handler: AppHandler, path: Path) -> None:
     elif handler.kind == KIND_XDG:
         spawn(xdg_command(Path(handler.ident), Path(path)))
     elif handler.kind == KIND_APPLICATION:
-        spawn(application_command(handler.ident, Path(path)))
+        try:
+            spawn(application_command(handler.ident, Path(path)))
+        except OpenWithError as exc:  # macOS starts it through "open -a": name the application itself
+            raise OpenWithError(f"Cannot start {handler.ident}:\n{exc.__cause__ or exc}") from exc
     else:  # pragma: no cover - programming error
         raise OpenWithError(f"Unknown kind of application: {handler.kind}")
 
@@ -88,7 +91,7 @@ def application_handler(program: str) -> AppHandler:
     """A program or (macOS) application bundle chosen by the user."""
     p = Path(program)
     name = p.stem if p.suffix.lower() in (".app", ".exe") else p.name
-    return AppHandler(name=name, ident=str(p), kind=KIND_APPLICATION)
+    return AppHandler(name=name, ident=program, kind=KIND_APPLICATION)  # as chosen (no separator rewriting)
 
 
 def application_command(program: str, path: Path) -> list[str]:

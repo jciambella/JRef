@@ -29,6 +29,8 @@ def _desktop(base: Path, name: str, body: str) -> Path:
 
 
 def test_xdg_handlers_follow_mimeapps_then_the_mime_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for variable in ("LC_ALL", "LC_MESSAGES"):  # set on macOS runners; they take precedence over LANG
+        monkeypatch.delenv(variable, raising=False)
     monkeypatch.setenv("LANG", "it_IT.UTF-8")
     home, system, config = tmp_path / "home", tmp_path / "usr", tmp_path / "config"
     _desktop(system, "org.gnome.Evince.desktop", "Name=Document Viewer\nName[it]=Visualizzatore\nExec=evince %U\n"

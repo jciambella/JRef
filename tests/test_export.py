@@ -92,7 +92,7 @@ def test_supplements_and_subprojects_are_optional(
     chapter = library.create_collection("Chapter 2", parent_id=project.id)
     main = _ingest(library, make_pdf, "Anand", year=2023, folder=project.id)
     data = tmp_path / "raw_data.CSV"
-    data.write_text("t,u\n0,0\n", encoding="utf-8")
+    data.write_bytes(b"t,u\n0,0\n")  # bytes: no newline translation on Windows
     library.add_supplement(main, library.prepare_attachment(data), mode="copy")
     nested = _ingest(library, make_pdf, "Ogden", year=1972, folder=chapter.id)
     library.add_to_collection(main, chapter.id)  # in both: exported once

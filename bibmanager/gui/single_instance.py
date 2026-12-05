@@ -138,7 +138,10 @@ class SingleInstance(QObject):
 
     def _forget(self, socket: QLocalSocket) -> None:
         self._buffers.pop(id(socket), None)
-        socket.deleteLater()
+        try:
+            socket.deleteLater()
+        except RuntimeError:  # already deleted together with the server (close())
+            pass
 
     def _read(self, socket: QLocalSocket) -> None:
         data = self._buffers.get(id(socket), b"") + bytes(socket.readAll().data())

@@ -59,7 +59,7 @@ jobs:
       - name: Run the tests
         env:
           QT_QPA_PLATFORM: offscreen
-        run: python packaging/ci_run.py python -m pytest -q -rs
+        run: python packaging/ci_run.py python -m pytest -q -rfEs
 
   windows:
     name: Windows installer

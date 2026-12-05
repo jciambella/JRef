@@ -58,7 +58,11 @@ jobs:
         run: |
           set +o pipefail
           buildozer -v android debug < /dev/null 2>&1 | tee buildozer.log
-          exit "${PIPESTATUS[0]}"
+          status="${PIPESTATUS[0]}"
+          if [ "$status" -ne 0 ]; then  # the end of the log as an annotation, readable without signing in
+            echo "::error title=buildozer failed ($status)::$(tail -n 60 buildozer.log | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')"
+          fi
+          exit "$status"
 
       - name: Upload the APK
         uses: actions/upload-artifact@v4
