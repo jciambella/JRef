@@ -60,7 +60,7 @@ jobs:
           buildozer -v android debug < /dev/null 2>&1 | tee buildozer.log
           status="${PIPESTATUS[0]}"
           if [ "$status" -ne 0 ]; then  # the end of the log as an annotation, readable without signing in
-            sed -r 's/\x1b\[[0-9;]*[a-zA-Z]//g' buildozer.log | grep -v "^  system-images;" > buildozer-plain.log
+            tr '\r' '\n' < buildozer.log | sed -r 's/\x1b\[[0-9;]*[a-zA-Z]//g' | grep -v -E "^  system-images;|^\s*\[=*" > buildozer-plain.log
             { grep -n -i -E "error|exception|traceback|failed|not found|unable" buildozer-plain.log | tail -n 25; echo "---"; tail -n 25 buildozer-plain.log; } > buildozer-tail.txt
             echo "::error title=buildozer failed ($status)::$(sed 's/%/%25/g' buildozer-tail.txt | sed ':a;N;$!ba;s/\n/%0A/g')"
           fi
