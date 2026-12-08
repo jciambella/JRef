@@ -708,3 +708,26 @@ def test_upgrading_to_ratings_does_not_journal_every_paper_again(tmp_path: Path,
                 "UPDATE sync_shadow SET data = ? WHERE kind = 'p' AND uid = ?", (json.dumps(state), uid)
             )
     assert desk.sync.push(force=True) == 0
+
+
+def test_project_notes_travel_and_an_upgrade_does_not_resend_projects(tmp_path: Path, devices: Devices) -> None:
+    root = tmp_path / "Shared"
+    desk = devices.library("desk", root)
+    project = desk.create_collection("Soft robotics")
+    desk.sync_now()
+    with desk.db.transaction():  # the shadow as JRef 0.9 left it: no "notes" for projects
+        for uid, data in desk.db.conn.execute("SELECT uid, data FROM sync_shadow WHERE kind = 'c'").fetchall():
+            state = json.loads(data)
+            state.pop("notes", None)
+            desk.db.conn.execute(
+                "UPDATE sync_shadow SET data = ? WHERE kind = 'c' AND uid = ?", (json.dumps(state), uid)
+            )
+    assert desk.sync.push(force=True) == 0
+    desk.set_collection_notes(project.id, "Overview of the **project**")
+    phone = devices.library("phone", root, **phone_config(devices, root))
+    sync_all(desk, phone)
+    on_phone = phone.db.get_collection_by_slug(project.slug)
+    assert on_phone is not None and on_phone.notes == "Overview of the **project**"
+    phone.set_collection_notes(on_phone.id, "Edited on the phone")
+    sync_all(desk, phone)
+    assert desk.db.get_collection(project.id).notes == "Edited on the phone"

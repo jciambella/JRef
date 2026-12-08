@@ -14,8 +14,16 @@
   blocks that contain only formulas. Copying gives the LaTeX back; a formula that cannot be typeset is shown as
   written. Formulas follow the light and dark theme. Ask AI is now told to write mathematics this way, not in code
   blocks.
-- Database schema v6 (a `rating` column); the upgrade is automatic and does not re-send the library to other
-  devices.
+- **Ask AI about a whole project** (project header *Ask AI*, `Ctrl+Shift+J`). Each question goes with the
+  catalogue of the project (every paper's record, abstract, author keywords, and your rating, tags and notes)
+  and with passages of the papers' PDFs found for that question: the PDFs are cut into pieces of pages the first
+  time (kept on this computer), the model is asked what to search for, and the best matches are sent, at most
+  three per paper. Answers cite with `\cite{Key}` and `(Key, p. N)`; keys of the library are links (open the
+  PDF, show in the list, study the paper), an invented key is marked. **Ask Each Paper** asks every paper
+  separately with its full text, shows the answers as a table (*Save Table...* writes a CSV file), then an
+  overview. Projects have their own notes, edited in Study mode and synchronised between devices.
+- Database schema v6 (a `rating` column, project notes); the upgrade is automatic and does not re-send the
+  library to other devices.
 
 ## 0.9.0
 

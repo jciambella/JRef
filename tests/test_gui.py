@@ -1451,3 +1451,150 @@ def test_export_project_pdfs_as_zip_from_the_project_menu(
     dialog = ZipExportDialog(window, planner=partial(library.plan_project_zip, empty.id), options=ZipOptions())
     assert not dialog.export_button.isEnabled() and "nothing to export" in dialog.summary.text()
     dialog.deleteLater()
+
+
+# =========================================================================== Ask AI about a project
+class _FakeAI:
+    """Stands for ``AssistantClient`` in the worker threads: records what is sent, answers from a script."""
+
+    calls: list[tuple[str, str, str]] = []  # (context kind, context text or header, question)
+
+    def __init__(self, settings: Any, key: str = "", **_kw: Any) -> None:
+        self.settings = settings
+
+    def close(self) -> None:
+        pass
+
+    def ask_text(self, context: Any, history: Any, question: str, cancelled: Any = None) -> tuple[str, Any]:
+        from bibmanager.core.assistant import Usage
+
+        _FakeAI.calls.append((context.kind, context.text or context.header, question))
+        if context.kind == "plain":
+            return "Prony series\nrelaxation", Usage(10, 5)
+        key = next(line.split(": ", 1)[1] for line in context.header.splitlines() if line.startswith("Citation key"))
+        if "Prony" in context.text:
+            return f"{key} fits a Prony series (p. 2).", Usage(100, 20)
+        return "Not addressed.", Usage(50, 3)
+
+    def ask(self, context: Any, history: Any, question: str, on_text: Any, cancelled: Any = None) -> Any:
+        from bibmanager.core.assistant import Usage
+
+        _FakeAI.calls.append((context.kind, context.text, question))
+        on_text("Relaxation is fitted with a Prony series \\cite{Rossi_2021} ")
+        on_text("(Rossi_2021, p. 2); see also $\\tau_i$.")
+        return Usage(1000, 40, 900)
+
+
+def _wait_for(panel: Any, timeout: float = 20.0) -> None:
+    import time
+
+    end = time.monotonic() + timeout
+    while panel._job is not None and time.monotonic() < end:
+        QApplication.processEvents()
+        time.sleep(0.01)
+    QApplication.processEvents()
+    assert panel._job is None, "the question did not finish"
+
+
+@pytest.fixture
+def project_window(
+    window: MainWindow, library: Library, make_pdf: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+) -> tuple[MainWindow, int, dict[str, int]]:
+    from bibmanager.gui import assistant_panel
+
+    _FakeAI.calls = []
+    monkeypatch.setattr(assistant_panel, "AssistantClient", _FakeAI)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    project = library.create_collection("Viscoelastic rubbers")
+    ids = {}
+    pdf = make_pdf("rossi.pdf", lines=["Filled rubber under cyclic loading."],
+                   page2_lines=["Relaxation is fitted with a Prony series of five terms."])  # fmt: skip
+    ids["Rossi_2021"] = library.ingest_pdf(pdf, project.id, metadata=meta("Rossi", year=2021)).paper.id
+    pdf = make_pdf("treloar.pdf", lines=["Stress-strain data of vulcanised rubber."])
+    ids["Treloar_1944"] = library.ingest_pdf(pdf, project.id, metadata=meta("Treloar", year=1944)).paper.id
+    ids["Ogden_1972"] = library.add_reference(meta("Ogden", year=1972), project.id).paper.id  # no PDF
+    library.update_flags(ids["Rossi_2021"], rating=5, notes="Good fit of the Mullins effect.")
+    library.config.assistant_models["ollama"] = "test-model"
+    panel = window.study.assistant
+    panel.provider.setCurrentIndex(panel.provider.findData("ollama"))  # local: no key, no data notice
+    assert panel.model.currentText() == "test-model"
+    monkeypatch.setattr(assistant_panel.AssistantSettingsDialog, "exec", lambda self: pytest.fail("settings opened"))
+    window.reload_tree()
+    window.tree.select_node("folder", project.id)
+    return window, project.id, ids
+
+
+def test_ask_ai_about_a_project_sends_the_catalogue_and_passages_found_for_the_question(
+    project_window: tuple[MainWindow, int, dict[str, int]], library: Library
+) -> None:
+    window, cid, ids = project_window
+    assert window.ask_project_button.isVisibleTo(window) and window.act_study_project.isEnabled()
+    window.act_study_project.trigger()
+    study, panel = window.study, window.study.assistant
+    assert window.pages.currentIndex() == 1 and study.project is not None and study.project.id == cid
+    assert study.title.text() == "Viscoelastic rubbers" and study.byline.text() == "3 references · 2 with a PDF"
+    assert panel.each_button.isVisibleTo(window) and not panel.quick_buttons[0].isVisibleTo(window)
+    panel.ask("How is relaxation modelled?")
+    _wait_for(panel)
+    kinds = [kind for kind, _text, _q in _FakeAI.calls]
+    assert kinds == ["plain", "collection"]  # search terms, then the question
+    _kind, catalogue, message = _FakeAI.calls[1]
+    assert catalogue.startswith('Catalogue of the project "Viscoelastic rubbers" (3 papers)')
+    assert "[Rossi_2021] Rossi (2021)" in catalogue and "rated 5 of 5" in catalogue and "no PDF" in catalogue
+    assert "Scientist's notes: Good fit of the Mullins effect." in catalogue
+    assert "[Rossi_2021, p. 2]\nRelaxation is fitted with a Prony series" in message
+    assert message.endswith("Question: How is relaxation modelled?")
+    assert library.db.passage_signatures(list(ids.values())).keys() == {ids["Rossi_2021"], ids["Treloar_1944"]}
+    exchange = panel.conversations[("project", cid)].exchanges[-1]
+    assert exchange.done and exchange.sources == "1 passage from 1 paper"
+    html = panel.transcript.toHtml()
+    assert 'href="jref:cite/Rossi_2021"' in html and [f.source for f in panel.transcript.formulas] == ["$\\tau_i$"]
+
+    panel._on_link(QUrl("jref:cite/Rossi_2021"))  # a key clicked in the answer
+    menu = window._citation_menu
+    assert [a.text() for a in menu.actions() if a.text()][1:] == ["Open PDF", "Show in List", "Study This Paper"]
+    next(a for a in menu.actions() if a.text() == "Study This Paper").trigger()
+    menu.close()
+    assert study.paper is not None and study.paper.id == ids["Rossi_2021"] and study.project is None
+    window.enter_project_study(cid)  # the project's conversation is still there
+    assert len(panel.conversations[("project", cid)].exchanges) == 1
+
+
+def test_ask_each_paper_then_overview_table_and_project_notes(
+    project_window: tuple[MainWindow, int, dict[str, int]], library: Library, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    window, cid, ids = project_window
+    window.enter_project_study(cid)
+    study, panel = window.study, window.study.assistant
+    panel.question.setPlainText("Which relaxation function?")
+    panel.each_button.click()
+    _wait_for(panel)
+    per_paper = [(text, q) for kind, text, q in _FakeAI.calls if kind == "paper"]
+    assert len(per_paper) == 3 and all(q == "Which relaxation function?" for _t, q in per_paper)
+    exchange = panel.conversations[("project", cid)].exchanges[-1]
+    assert exchange.each and {r.paper.citation_key: r.answer for r in exchange.rows} == {
+        "Rossi_2021": "Rossi_2021 fits a Prony series (p. 2).",
+        "Treloar_1944": "Not addressed.",
+        "Ogden_1972": "Not addressed.",
+    }
+    assert exchange.answer.startswith("| Paper | Answer |\n|---|---|\n| Rossi_2021 | Rossi_2021 fits a Prony")
+    assert "**Overview**\n\nRelaxation is fitted" in exchange.answer
+    synthesis = _FakeAI.calls[-1]
+    assert synthesis[0] == "collection" and "[Treloar_1944]\nNot addressed." in synthesis[2]
+    assert panel.table_button.isEnabled()
+    target = tmp_path / "answers.csv"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(target), ""))
+    panel.save_table()
+    assert target.read_text(encoding="utf-8-sig").splitlines()[1].startswith("Ogden_1972,")
+    panel.save_to_notes()
+    notes = library.db.get_collection(cid).notes
+    assert "Q: Ask each paper: Which relaxation function?" in notes and "| Rossi_2021 |" in notes
+    assert study.editor.toPlainText() == notes
+    study.editor.setPlainText(notes + "\nMy own remark.")
+    study.flush_notes()
+    assert library.db.get_collection(cid).notes.endswith("My own remark.")
+    from bibmanager.gui.sidebar import NodeKind
+
+    menu = window.tree_menu_for((NodeKind.FOLDER, cid))
+    assert "Ask AI about This Project..." in [a.text() for a in menu.actions()]

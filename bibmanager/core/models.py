@@ -330,6 +330,17 @@ class Collection:
     slug: str
     parent_id: int | None = None
     bib_export_path: str | None = None
+    notes: str = ""  # the project's own notes (Markdown with LaTeX), e.g. saved Ask AI answers about it
+
+
+@dataclass(frozen=True, slots=True)
+class Passage:
+    """A piece of one page of a paper's main PDF (``Database.search_passages``)."""
+
+    paper_id: int
+    page: int
+    text: str
+    rank: float = 0.0  # bm25: lower is a better match
 
 
 @dataclass(frozen=True, slots=True)

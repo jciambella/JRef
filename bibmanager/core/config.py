@@ -140,6 +140,8 @@ class AppConfig:
     assistant_send_pdf: bool = False  # send the PDF file itself (figures, equations) where the provider reads PDFs
     assistant_supplements: bool = True  # include the text of supplementary PDFs
     assistant_acknowledged: tuple[str, ...] = ()  # providers whose data notice the user has accepted
+    assistant_passages: int = 24  # passages of the PDFs sent with a question about a project (0: catalogue only)
+    assistant_search_terms: bool = True  # a short request first turns a project question into search terms
     # ---- saved searches of the desktop shelf: (name, query, sort); per user, not synchronised
     saved_searches: tuple[tuple[str, str, str], ...] = DEFAULT_SAVED_SEARCHES
 
@@ -156,6 +158,7 @@ class AppConfig:
         self.saved_searches = _saved_searches(self.saved_searches)
         self.assistant_max_chars = max(20_000, int(self.assistant_max_chars))
         self.assistant_max_tokens = max(256, int(self.assistant_max_tokens))
+        self.assistant_passages = max(0, min(200, int(self.assistant_passages)))
         if self.inbox_folder is not None and str(self.inbox_folder).strip():
             self.inbox_folder = Path(self.inbox_folder).expanduser()
         else:
@@ -217,6 +220,8 @@ class AppConfig:
             assistant_send_pdf=bool(assistant.get("send_pdf", False)),
             assistant_supplements=bool(assistant.get("supplements", True)),
             assistant_acknowledged=tuple(assistant.get("acknowledged") or ()),
+            assistant_passages=int(assistant.get("passages", 24)),
+            assistant_search_terms=bool(assistant.get("search_terms", True)),
             saved_searches=_saved_searches_from_json(data.get("saved_searches")),
         )
 
@@ -273,6 +278,8 @@ class AppConfig:
                 "send_pdf": self.assistant_send_pdf,
                 "supplements": self.assistant_supplements,
                 "acknowledged": list(self.assistant_acknowledged),
+                "passages": self.assistant_passages,
+                "search_terms": self.assistant_search_terms,
             },
             "saved_searches": [{"name": n, "query": q, "sort": o} for n, q, o in self.saved_searches],
         }

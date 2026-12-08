@@ -23,6 +23,7 @@ from .models import (
     Collection,
     Paper,
     PaperMetadata,
+    Passage,
     SearchHit,
     authors_from_json,
     authors_to_json,
@@ -101,7 +102,8 @@ CREATE TABLE IF NOT EXISTS collections (
     parent_id       INTEGER REFERENCES collections(id) ON DELETE CASCADE,
     bib_export_path TEXT,
     created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-    uid             TEXT
+    uid             TEXT,
+    notes           TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS paper_collections (
@@ -167,6 +169,25 @@ CREATE VIRTUAL TABLE IF NOT EXISTS papers_fts USING fts5(
 
 CREATE TRIGGER IF NOT EXISTS trg_papers_delete_fts AFTER DELETE ON papers BEGIN
     DELETE FROM papers_fts WHERE rowid = old.id;
+END;
+
+-- Pieces of the pages of main PDFs, for Ask AI about a project (core/collection_ai.py). Built when a project is
+-- asked about, kept per device (never synchronised), rebuilt when the PDF changes (passage_sources.signature).
+CREATE VIRTUAL TABLE IF NOT EXISTS passages_fts USING fts5(
+    text,
+    paper_id UNINDEXED,
+    page UNINDEXED,
+    tokenize = 'unicode61 remove_diacritics 2'
+);
+
+CREATE TABLE IF NOT EXISTS passage_sources (
+    paper_id  INTEGER PRIMARY KEY REFERENCES papers(id) ON DELETE CASCADE,
+    signature TEXT    NOT NULL,
+    chars     INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TRIGGER IF NOT EXISTS trg_papers_delete_passages AFTER DELETE ON papers BEGIN
+    DELETE FROM passages_fts WHERE paper_id = old.id;
 END;
 """
 )
@@ -270,6 +291,8 @@ class Database:
         self._ensure_uids()
         if "rating" not in {row["name"] for row in self.conn.execute("PRAGMA table_info(papers)")}:  # v5 -> v6
             self.conn.execute("ALTER TABLE papers ADD COLUMN rating INTEGER NOT NULL DEFAULT 0")
+        if "notes" not in {row["name"] for row in self.conn.execute("PRAGMA table_info(collections)")}:  # v6
+            self.conn.execute("ALTER TABLE collections ADD COLUMN notes TEXT NOT NULL DEFAULT ''")
         self._ensure_fts()
         self.conn.executescript(_VIEW)
         self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -660,6 +683,7 @@ class Database:
             slug=row["slug"],
             parent_id=row["parent_id"],
             bib_export_path=row["bib_export_path"],
+            notes=row["notes"] if "notes" in row.keys() else "",
         )
 
     def create_collection(
@@ -689,7 +713,7 @@ class Database:
         return collection
 
     def update_collection(self, collection_id: int, **fields: Any) -> None:
-        allowed = {"name", "slug", "parent_id", "bib_export_path"}
+        allowed = {"name", "slug", "parent_id", "bib_export_path", "notes"}
         unknown = set(fields) - allowed
         if unknown:
             raise ValueError(f"Unknown collection fields: {sorted(unknown)}")
@@ -797,6 +821,71 @@ class Database:
                     "VALUES (?, ?, ?, ?, ?, ?)",
                     (paper_id, paper_id, meta.title, meta.authors_text(), meta.abstract, text),
                 )
+
+    # ------------------------------------------------------------------ passages (Ask AI about a project)
+    def passage_signatures(self, paper_ids: Sequence[int]) -> dict[int, str]:
+        """Signature of the PDF each paper's passages were taken from (papers without passages are absent)."""
+        if not self.has_fts or not paper_ids:
+            return {}
+        marks = ",".join("?" * len(paper_ids))
+        rows = self.conn.execute(
+            f"SELECT paper_id, signature FROM passage_sources WHERE paper_id IN ({marks})", tuple(paper_ids)
+        )
+        return {int(r[0]): str(r[1]) for r in rows}
+
+    def set_passages(self, paper_id: int, signature: str, chunks: Sequence[tuple[int, str]]) -> None:
+        """Replace the passages of a paper: ``chunks`` are ``(page, text)`` pieces in reading order."""
+        if not self.has_fts:
+            return
+        with self.transaction():
+            self.conn.execute("DELETE FROM passages_fts WHERE paper_id = ?", (paper_id,))
+            self.conn.executemany(
+                "INSERT INTO passages_fts (text, paper_id, page) VALUES (?, ?, ?)",
+                [(text, paper_id, page) for page, text in chunks],
+            )
+            self.conn.execute(
+                "INSERT INTO passage_sources (paper_id, signature, chars) VALUES (?, ?, ?) "
+                "ON CONFLICT(paper_id) DO UPDATE SET signature = excluded.signature, chars = excluded.chars",
+                (paper_id, signature, sum(len(text) for _page, text in chunks)),
+            )
+
+    def passage_chars(self, paper_ids: Sequence[int]) -> dict[int, int]:
+        """Characters of text indexed for each paper (its main PDF)."""
+        if not self.has_fts or not paper_ids:
+            return {}
+        marks = ",".join("?" * len(paper_ids))
+        rows = self.conn.execute(f"SELECT paper_id, chars FROM passage_sources WHERE paper_id IN ({marks})",
+                                 tuple(paper_ids))  # fmt: skip
+        return {int(r[0]): int(r[1]) for r in rows}
+
+    def page_texts(self, paper_id: int) -> list[str]:
+        """The indexed text of a paper's main PDF, page by page (pages without text are empty)."""
+        if not self.has_fts:
+            return []
+        rows = self.conn.execute(
+            "SELECT page, text FROM passages_fts WHERE paper_id = ? ORDER BY rowid", (paper_id,)
+        ).fetchall()
+        pages: dict[int, list[str]] = {}
+        for page, text in rows:
+            pages.setdefault(int(page), []).append(text)
+        last = max(pages, default=0)
+        return [" ".join(pages.get(n, [])) for n in range(1, last + 1)]
+
+    def search_passages(self, paper_ids: Sequence[int], fts_query: str, limit: int = 200) -> list[Passage]:
+        """Passages of these papers matching an FTS5 query, best first (bm25)."""
+        if not self.has_fts or not paper_ids or not fts_query.strip():
+            return []
+        marks = ",".join("?" * len(paper_ids))
+        try:
+            rows = self.conn.execute(
+                f"SELECT paper_id, page, text, bm25(passages_fts) AS rank FROM passages_fts "
+                f"WHERE passages_fts MATCH ? AND paper_id IN ({marks}) ORDER BY rank LIMIT ?",
+                (fts_query, *paper_ids, limit),
+            ).fetchall()
+        except sqlite3.OperationalError as exc:  # a query FTS5 cannot parse: no passages rather than an error
+            log.warning("passage search %r failed: %s", fts_query, exc)
+            return []
+        return [Passage(int(r[0]), int(r[1]), str(r[2]), float(r[3])) for r in rows]
 
     def _update_fts_metadata(self, paper_id: int, meta: PaperMetadata) -> None:
         if not self.has_fts:

@@ -38,6 +38,7 @@ from .bibtex_manager import (
     render_entry,
     slugify,
 )
+from .collection_ai import PASSAGE_BUDGET, PASSAGES_PER_PAPER, PASSAGES_PER_QUESTION, fts_query, select_passages
 from .config import AppConfig
 from .database import Database
 from .export import ZipMember, ZipOptions, ZipPlan, file_size, unique_arcname
@@ -48,6 +49,7 @@ from .models import (
     Collection,
     Paper,
     PaperMetadata,
+    Passage,
     SearchHit,
     coerce_authors,
     coerce_year,
@@ -433,6 +435,52 @@ class Library:
         collection = self._require_collection(collection_id)
         self._write_collection(collection)
         return collection
+
+    def set_collection_notes(self, collection_id: int, notes: str) -> Collection:
+        """The project's own notes (Markdown); synchronised like the notes of a paper."""
+        self._require_collection(collection_id)
+        self.db.update_collection(collection_id, notes=notes)
+        return self._require_collection(collection_id)
+
+    # ------------------------------------------------------------------ passages (Ask AI about a project)
+    def passage_source(self, paper: Paper) -> tuple[Path, str] | None:
+        """The main PDF on this device and its signature (content hash, else name, size and time), or None."""
+        path = self.pdf_path(paper)
+        try:
+            if path is None or not path.is_file():
+                return None
+            stat = path.stat()
+        except OSError:
+            return None
+        return path, paper.sha256 or f"{path.name}|{stat.st_size}|{stat.st_mtime_ns}"
+
+    def passages_to_index(self, papers: Sequence[Paper]) -> list[tuple[int, Path, str]]:
+        """``(paper id, PDF, signature)`` of the papers whose passages are missing or come from another PDF."""
+        if not self.db.has_fts:
+            return []
+        current = self.db.passage_signatures([p.id for p in papers])
+        todo = []
+        for paper in papers:
+            source = self.passage_source(paper)
+            if source is not None and current.get(paper.id) != source[1]:
+                todo.append((paper.id, *source))
+        return todo
+
+    def store_passages(self, paper_id: int, signature: str, chunks: Sequence[tuple[int, str]]) -> None:
+        self.db.set_passages(paper_id, signature, chunks)
+
+    def find_passages(
+        self,
+        paper_ids: Sequence[int],
+        terms: Sequence[str],
+        *,
+        limit: int = PASSAGES_PER_QUESTION,
+        per_paper: int = PASSAGES_PER_PAPER,
+        budget: int = PASSAGE_BUDGET,
+    ) -> list[Passage]:
+        """The passages of these papers that best match the search terms (see ``core/collection_ai.py``)."""
+        hits = self.db.search_passages(paper_ids, fts_query(terms), limit=max(200, 8 * limit))
+        return select_passages(hits, limit=limit, per_paper=per_paper, budget=budget)
 
     def set_collection_export_path(
         self, collection_id: int, path: str | Path | None, *, overwrite_foreign: bool = False

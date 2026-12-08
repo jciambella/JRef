@@ -1,8 +1,9 @@
-"""Study mode: one reference at a time, with its notes on the left and the Ask AI conversation on the right
+"""Study mode: one reference, or one project, with its notes on the left and the Ask AI conversation on the right
 (above each other when the window is too narrow for both side by side, e.g. a screen in portrait orientation).
 
-Opened from the reference sheet ("Study and ask AI", Ctrl+J); Esc or Close returns to the list. The notes are the
-reference's own notes (the same text as in the sheet), written in Markdown and shown rendered in Preview.
+Opened from the reference sheet ("Study and ask AI", Ctrl+J) or for a project ("Ask AI about This Project",
+Ctrl+Shift+J); Esc or Close returns to the list. The notes are the reference's (or the project's) own notes, written
+in Markdown and shown rendered in Preview.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..core.models import Paper
+from ..core.models import Collection, Paper
 from . import icons
 from .assistant_panel import AssistantPanel
 from .layouts import AdaptiveSplitter
@@ -33,11 +34,13 @@ class StudyView(QWidget):
     closeRequested = Signal()
     openPdfRequested = Signal()
     notesEdited = Signal(int, str)  # paper id, text
+    projectNotesEdited = Signal(int, str)  # collection id, text
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("study")
         self.paper: Paper | None = None
+        self.project: Collection | None = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
@@ -149,9 +152,9 @@ class StudyView(QWidget):
         self.back_button.setText(f"  {name}")
 
     def set_paper(self, paper: Paper | None) -> None:
-        if self.paper is not None and (paper is None or paper.id != self.paper.id):
+        if self.project is not None or (self.paper is not None and (paper is None or paper.id != self.paper.id)):
             self.flush_notes()
-        self.paper = paper
+        self.paper, self.project = paper, None
         self.assistant.set_paper(paper)
         if paper is None:
             return
@@ -160,8 +163,24 @@ class StudyView(QWidget):
         self.title.setText(m.title or "(untitled)")
         parts = [m.authors_inverted(), m.journal, str(m.year) if m.year else ""]
         self.byline.setText(" · ".join(p for p in parts if p))
+        self.open_button.setVisible(True)
         self.open_button.setEnabled(paper.has_pdf or bool(m.doi or m.url))
+        self.editor.setPlaceholderText("Write your notes on this paper...")
         self.reload_notes(paper.notes)
+
+    def set_project(self, project: Collection, papers: list[Paper]) -> None:
+        """Study a whole project: its own notes, and Ask AI about all its references."""
+        if self.paper is not None or (self.project is not None and self.project.id != project.id):
+            self.flush_notes()
+        self.paper, self.project = None, project
+        self.assistant.set_project(project, papers)
+        self.key_badge.setText("Project")
+        self.title.setText(project.name)
+        with_pdf = sum(1 for p in papers if p.has_pdf)
+        self.byline.setText(f"{len(papers)} reference{'s' if len(papers) != 1 else ''} · {with_pdf} with a PDF")
+        self.open_button.setVisible(False)
+        self.editor.setPlaceholderText("Write your notes on this project...")
+        self.reload_notes(project.notes)
 
     def reload_notes(self, text: str, *, force: bool = False) -> None:
         """Show notes changed elsewhere; unless ``force``, not while the user is typing here."""
@@ -178,12 +197,16 @@ class StudyView(QWidget):
         self.pages.setCurrentIndex(index)
 
     def _on_text_changed(self) -> None:
-        if not self._loading and self.paper is not None:
+        if not self._loading and (self.paper is not None or self.project is not None):
             self._dirty = True
             self._timer.start()
 
     def flush_notes(self) -> None:
         self._timer.stop()
-        if self._dirty and self.paper is not None:
-            self._dirty = False
+        if not self._dirty:
+            return
+        self._dirty = False
+        if self.project is not None:
+            self.projectNotesEdited.emit(self.project.id, self.editor.toPlainText())
+        elif self.paper is not None:
             self.notesEdited.emit(self.paper.id, self.editor.toPlainText())

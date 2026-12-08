@@ -34,6 +34,9 @@ inside the folder of the manuscript you are writing.
   Notes are Markdown with LaTeX mathematics: the preview and the answers show the formulas typeset
   (`$...$`, `$$...$$`, `\(...\)`, `\[...\]`, `equation`/`align` environments, fenced `math`/`latex` blocks), and
   copying them gives back their LaTeX.
+- **Ask AI about a whole project**: the catalogue of its papers (abstracts, your ratings, tags and notes) plus
+  passages of their PDFs found for each question; answers cite with `\cite{Key}`, and the keys open the papers.
+  *Ask Each Paper* puts one question to every paper and tabulates the answers (CSV), then sums them up.
 - **Fits the desktop.** Right-click › *Open With* lists the PDF viewers your system knows (Windows: the same
   list as Explorer, plus *Choose Another App…*) without changing the default one. Starting JRef again brings
   the open window to the front instead of a second copy, and the window adapts to narrow and portrait

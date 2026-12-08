@@ -567,6 +567,10 @@ class MainWindow(QMainWindow):
                             tip="The details are right: take the references out of the Inbox (Ctrl+Return)")  # fmt: skip
         self.act_study = a("Study and Ask AI", self.enter_study, shortcut="Ctrl+J",
                            tip="Notes and questions to an AI model about the selected paper (Ctrl+J)")  # fmt: skip
+        self.act_study_project = a("Ask AI about This Project", lambda: self.enter_project_study(),
+                                   shortcut="Ctrl+Shift+J",
+                                   tip="Notes and questions to an AI model about all the papers of the project "
+                                       "(Ctrl+Shift+J)")  # fmt: skip
         self.act_show_filter = a("Filter Chips", self._set_filter_visible, checkable=True)
         self.act_show_details = a("Reference Sheet", self._set_details_visible, checkable=True)
         self.view_mode_group = QActionGroup(self)
@@ -623,6 +627,7 @@ class MainWindow(QMainWindow):
         view_menu.addAction(self.act_show_details)
         view_menu.addSeparator()
         view_menu.addAction(self.act_study)
+        view_menu.addAction(self.act_study_project)
         view_menu.addAction(self.act_edit_settings)
         tools_menu = bar.addMenu("&Tools")
         for item in (self.act_sync, self.act_lookup, self.act_apply_naming, self.act_find_pdfs, None,
@@ -639,7 +644,8 @@ class MainWindow(QMainWindow):
             self.act_add_files, self.act_add_folder, self.act_add_identifier, self.act_import_mendeley,
             self.act_new_folder, self.act_export_zip, self.act_copy_cite, self.act_copy_bibtex, self.act_open,
             self.act_open_with, self.act_show_in_folder,
-            self.act_lookup, self.act_verify, self.act_study, self.act_attach_pdf, self.act_add_supplements,
+            self.act_lookup, self.act_verify, self.act_study, self.act_study_project, self.act_attach_pdf,
+            self.act_add_supplements,
             self.act_sync, self.act_find_pdfs, self.act_apply_naming, self.act_share, self.act_sync_devices,
             self.act_save_search, self.act_view_rows, self.act_view_table, self.act_edit_settings,
             self.act_open_library, self.act_open_bib_dir, self.act_open_inbox, self.act_preferences, self.act_help,
@@ -762,7 +768,13 @@ class MainWindow(QMainWindow):
         self.verify_all_button.clicked.connect(self.verify_all_with_doi)
         self.edit_search_button = QPushButton("Edit search")
         self.edit_search_button.clicked.connect(self.edit_saved_search)
-        for button in (self.verify_all_button, self.edit_search_button, self.open_bib_button, self.edit_settings):
+        self.ask_project_button = QPushButton("Ask AI")
+        self.ask_project_button.setToolTip(
+            "Questions to an AI model about all the papers of this project, and the project's notes (Ctrl+Shift+J)"
+        )
+        self.ask_project_button.clicked.connect(lambda: self.enter_project_study())
+        for button in (self.verify_all_button, self.edit_search_button, self.ask_project_button, self.open_bib_button,
+                       self.edit_settings):  # fmt: skip
             self.header.add_button(button)
         self.header.addMissingRequested.connect(self.add_missing_citations)
         self.header.showUnusedRequested.connect(self.show_uncited)
@@ -880,6 +892,7 @@ class MainWindow(QMainWindow):
         self.study.closeRequested.connect(self.exit_study)
         self.study.openPdfRequested.connect(self.open_selected)
         self.study.notesEdited.connect(self._on_notes_edited)
+        self.study.projectNotesEdited.connect(self._on_project_notes_edited)
         self.search.textChanged.connect(self._on_search_text)
         self.search.returnPressed.connect(self._on_search_return)
         self.importer.progress.connect(self._on_import_progress)
@@ -898,6 +911,8 @@ class MainWindow(QMainWindow):
             reveal=self._reveal,
         )
         self.study.assistant.paperChanged.connect(self._on_assistant_notes)
+        self.study.assistant.projectChanged.connect(self._on_assistant_project_notes)
+        self.study.assistant.citationActivated.connect(self._on_citation)
         self.attacher.progress.connect(self._on_import_progress)
         self.attacher.attached.connect(self._on_pdf_attached)
         self.attacher.finished.connect(self._on_attach_finished)
@@ -1222,6 +1237,8 @@ class MainWindow(QMainWindow):
             master = self.library.bib.bibtex_dir / "master.bib"
             self.list_subtitle.setText(f"{refs} · every reference is written to {master.name}")
         self.open_bib_button.setVisible(collection is not None)
+        self.ask_project_button.setVisible(collection is not None)
+        self.act_study_project.setEnabled(collection is not None)
         self.edit_settings.setText("Project settings" if collection is not None else "View settings")
         self.verify_all_button.setVisible(kind == NodeKind.INBOX)
         self.edit_search_button.setVisible(kind == NodeKind.SAVED)
@@ -1538,6 +1555,71 @@ class MainWindow(QMainWindow):
         self.study.set_paper(papers[0])
         self.pages.setCurrentIndex(1)
         self.study.editor.setFocus()
+
+    def enter_project_study(self, collection_id: int | None = None) -> None:
+        """Study mode for a whole project: its notes, and Ask AI about all its papers."""
+        kind, current = self.node
+        cid = collection_id if collection_id is not None else (current if kind == NodeKind.FOLDER else None)
+        collection = self.library.db.get_collection(cid) if cid is not None else None
+        if collection is None:
+            self.notify("Select a project to ask about it")
+            return
+        self.inspector.flush_notes()
+        self.study.set_context(self.current_title() if cid == current else collection.name)
+        self.study.set_project(collection, self.library.papers(collection.id))
+        self.pages.setCurrentIndex(1)
+        self.study.assistant.question.setFocus()
+
+    def _on_project_notes_edited(self, collection_id: int, text: str) -> None:
+        try:
+            collection = self.library.set_collection_notes(collection_id, text)
+        except KeyError:  # removed meanwhile (e.g. by another device)
+            return
+        if self.study.project is not None and self.study.project.id == collection_id:
+            self.study.project = collection
+
+    def _on_assistant_project_notes(self, collection: Collection) -> None:
+        if self.study.project is not None and self.study.project.id == collection.id:
+            self.study.project = collection
+            self.study.reload_notes(collection.notes, force=True)
+        self.notify(f"Answer saved in the notes of the project {collection.name}")
+
+    def _on_citation(self, key: str) -> None:
+        """A citation key clicked in an answer: open the paper, show it in the list, or study it."""
+        paper = self.library.db.get_paper_by_citation_key(key)
+        if paper is None:
+            self.notify(f"{key} is not in the library")
+            return
+        menu = self._citation_menu = QMenu(self)
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        title = menu.addAction(f"{paper.citation_key} · {paper.meta.title or '(untitled)'}"[:90])
+        title.setEnabled(False)
+        menu.addSeparator()
+        self._menu_action(menu, "Open PDF", lambda: self._open_paper(paper), icons.document())
+        self._menu_action(menu, "Show in List", lambda: self._show_in_list(paper))
+        self._menu_action(menu, "Study This Paper", lambda: self._study_paper(paper), icons.study(on_strong=False))
+        menu.popup(QCursor.pos())
+
+    def _open_paper(self, paper: Paper) -> None:
+        path = self._existing_pdf(paper) if paper.has_pdf else None
+        if path is not None:
+            self._launch(QUrl.fromLocalFile(str(path)))
+            self._refresh_paper(self.library.mark_opened(paper.id))
+        elif paper.meta.url or paper.meta.doi:
+            self._open_url(paper.meta.url or f"https://doi.org/{paper.meta.doi}")
+        else:
+            self.notify(f"{paper.citation_key} has no PDF")
+
+    def _show_in_list(self, paper: Paper) -> None:
+        self.exit_study()
+        if self.model.row_of(paper.id) is None:  # not in this view: show it in the whole library
+            self.tree.select_node(NodeKind.ALL, None)
+        self.select_ids([paper.id])
+
+    def _study_paper(self, paper: Paper) -> None:
+        self.study.set_context(self.current_title())
+        self.study.set_paper(self.library.get_paper(paper.id))
+        self.pages.setCurrentIndex(1)
 
     def exit_study(self) -> None:
         self.study.flush_notes()
@@ -2654,6 +2736,8 @@ class MainWindow(QMainWindow):
             self._menu_action(menu, "Remove Project...", lambda: self.remove_folder(cid), icons.folder_remove())
             menu.addSeparator()
             self._menu_action(menu, "Export PDFs as ZIP...", lambda: self.export_project_zip(cid))
+            self._menu_action(menu, "Ask AI about This Project...", lambda: self.enter_project_study(cid),
+                              icons.study(on_strong=False))  # fmt: skip
             menu.addSeparator()
             self._menu_action(menu, "Project Settings...", lambda: self.edit_view_settings(node))
             if collection is not None:

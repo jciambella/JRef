@@ -7,6 +7,31 @@ page markers) or, if you allow it, the PDF file itself, together with the text o
 provider you choose; the answer streams into the panel, you can ask follow-up questions and **Save to Notes**
 appends the exchange to the paper's notes.
 
+## Questions about a whole project
+
+Select a project ▸ **Ask AI** in its header (or `Ctrl+Shift+J`, or *Ask AI about This Project* in the project's
+context menu). Study mode then shows the project's own notes and a conversation about all its papers. A project
+rarely fits in one request, so each question is answered from:
+
+* the **catalogue** of the project: for every paper its citation key, authors, year, title, journal, abstract,
+  author keywords, and your rating, tags and notes (shortened when the project is large; beyond the configured
+  length the lowest rated and oldest papers are left out, and the model is told so). It is sent first and cached
+  by the providers that cache, so follow-up questions cost little;
+* **passages** of the papers' PDFs found for the question: JRef cuts the PDFs into pieces of pages the first time
+  a project is asked about (kept on this computer, never synchronised, read again when a PDF changes), asks the
+  model in a short extra request what to search for, and sends the best matches, at most three per paper
+  (settings: *Project questions*, 24 passages by default; 0 sends the catalogue only).
+
+Answers cite papers as `\cite{Key}` and pages as `(Key, p. N)`, ready for LaTeX. Keys of the library are links:
+click one to open the PDF, show the reference in the list or study it. A cited key that is not in the library is
+marked with a question mark: the model invented it.
+
+**Ask Each Paper** puts the question to every paper separately, with its full text (several requests at a time;
+one at a time with Ollama), lays the answers out as a table, then asks for an overview across the papers. JRef
+first tells you how many requests that makes and roughly how much text it sends. **Save Table...** writes the
+answers as a CSV file for a spreadsheet; **Save to Notes** appends the exchange to the project's notes.
+*Ask in browser* copies the catalogue and your question (without the PDFs).
+
 ## Before you start: API use is billed separately
 
 Ask AI calls the provider's **API** with **your own API key**; the provider bills you per use. A ChatGPT,

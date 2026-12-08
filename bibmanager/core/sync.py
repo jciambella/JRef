@@ -67,8 +67,9 @@ PAPER_FIELDS = (
 # Columns added after the first synchronised release, with the value that means "never set": a shadow (or a
 # change from an older JRef) without them is not a change, so an upgrade does not journal every paper again.
 LATER_PAPER_FIELDS: dict[str, Any] = {"rating": 0}
+LATER_COLLECTION_FIELDS: dict[str, Any] = {"notes": ""}
 _META_COLUMNS = frozenset({"title", "authors_json", "abstract"})  # what the full-text index mirrors
-COLLECTION_FIELDS = ("name", "slug", "parent", "created_at")  # bib_export_path is a path on one device: local
+COLLECTION_FIELDS = ("name", "slug", "parent", "created_at", "notes")  # bib_export_path is a path on one device
 # Supplementary files: the file identity (path, linked flag, hash, position) is one register, like a paper's PDF.
 ATTACHMENT_FILE_GROUP = ("relative_path", "linked", "sha256", "position")
 ATTACHMENT_FIELDS = ("paper", "label", "created_at", *ATTACHMENT_FILE_GROUP)
@@ -296,7 +297,7 @@ class SyncEngine:
 
     def _collection_states(self) -> dict[str, dict[str, Any]]:
         rows = self.conn.execute(
-            "SELECT c.uid, c.name, c.slug, c.created_at, p.uid AS parent FROM collections c "
+            "SELECT c.uid, c.name, c.slug, c.created_at, c.notes, p.uid AS parent FROM collections c "
             "LEFT JOIN collections p ON p.id = c.parent_id ORDER BY c.id"
         )
         return {row["uid"]: {name: row[name] for name in COLLECTION_FIELDS} for row in rows}
@@ -340,8 +341,13 @@ class SyncEngine:
                     emit({"k": "c", "u": uid, "new": 1, "f": state}, f"c:{uid}")
                 elif old_text != _dumps(state):
                     old = json.loads(old_text)
-                    changed = {name: value for name, value in state.items() if old.get(name) != value}
-                    emit({"k": "c", "u": uid, "f": changed}, *(f"c:{uid}:{name}" for name in changed))
+                    changed = {
+                        name: value
+                        for name, value in state.items()
+                        if old.get(name, LATER_COLLECTION_FIELDS.get(name)) != value
+                    }
+                    if changed:
+                        emit({"k": "c", "u": uid, "f": changed}, *(f"c:{uid}:{name}" for name in changed))
                 else:
                     continue
                 after.append(("c", uid, state))
@@ -781,10 +787,11 @@ class SyncEngine:
             self._set_shadow("c", uid, {n: fields.get(n) for n in COLLECTION_FIELDS})
             if not slug or self.db.slug_exists(slug) or slug == "master":
                 slug = self.library._unique_slug(name)  # a local resolution, journaled by the next push
+            created = [fields["created_at"]] if fields.get("created_at") else []
             self.conn.execute(
-                "INSERT INTO collections (name, slug, parent_id, uid" + (", created_at" if fields.get("created_at") else "")
-                + ") VALUES (?, ?, ?, ?" + (", ?" if fields.get("created_at") else "") + ")",
-                [name, slug, parent_id, uid] + ([fields["created_at"]] if fields.get("created_at") else []),
+                "INSERT INTO collections (name, slug, parent_id, uid, notes" + (", created_at" if created else "")
+                + ") VALUES (?, ?, ?, ?, ?" + (", ?" if created else "") + ")",
+                [name, slug, parent_id, uid, str(fields.get("notes") or ""), *created],
             )
             self._release(uid, report)
             return True
@@ -806,6 +813,8 @@ class SyncEngine:
             values["slug"] = slug
         if "parent" in accepted and parent_id not in self.db.descendant_collection_ids(int(row["id"])):
             values["parent_id"] = parent_id
+        if "notes" in accepted:
+            values["notes"] = str(accepted["notes"] or "")
         if values:
             self.db.update_collection(int(row["id"]), **values)
         return True

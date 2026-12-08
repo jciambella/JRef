@@ -25,6 +25,7 @@ from typing import Any
 import httpx
 
 from .. import APP_NAME, __version__
+from .collection_ai import COLLECTION_PROMPT
 from .models import Paper
 
 log = logging.getLogger(__name__)
@@ -102,7 +103,9 @@ class ChatMessage:
 
 @dataclass(slots=True)
 class PaperContext:
-    """What is sent with every question about one paper."""
+    """What is sent with every question: about one paper (``kind="paper"``), about a project (``"collection"``:
+    ``text`` is the catalogue message, see ``core/collection_ai.py``), or nothing but ``instructions`` (``"plain"``,
+    e.g. turning a question into search terms)."""
 
     paper_id: int
     header: str  # bibliographic description
@@ -112,6 +115,8 @@ class PaperContext:
     pdf_bytes: bytes | None = None
     pdf_name: str = ""
     sources: list[str] = field(default_factory=list)
+    kind: str = "paper"
+    instructions: str = ""  # added to the system prompt ("plain": the whole system prompt)
 
     @property
     def estimated_tokens(self) -> int:
@@ -210,19 +215,31 @@ of the question."""
 
 
 def system_prompt(context: PaperContext) -> str:
+    extra = f"\n{context.instructions}" if context.instructions else ""
+    if context.kind == "plain":
+        return context.instructions
+    if context.kind == "collection":
+        return f"{COLLECTION_PROMPT}{extra}"
     note = (
         "\nThe text below is incomplete (it was cut at the configured length); say so if the answer may be in "
         "the missing part."
         if context.truncated
         else ""
     )
-    return f"{SYSTEM_PROMPT}{note}\n\nLibrary record of the paper:\n{context.header}"
+    return f"{SYSTEM_PROMPT}{note}{extra}\n\nLibrary record of the paper:\n{context.header}"
 
 
 def paper_message(context: PaperContext) -> str:
-    """The paper as the first part of the first user message (kept identical so that providers can cache it)."""
+    """The paper as the first part of the first user message (kept identical so that providers can cache it);
+    "" when nothing is sent before the question."""
+    if context.kind == "plain":
+        return ""
+    if context.kind == "collection":
+        return context.text
     if context.pdf_bytes is not None and not context.text:
         return "The paper is attached as a PDF file."
+    if not context.text:
+        return "No text of the paper is available on this computer, only its library record (with the abstract)."
     intro = "The paper is attached as a PDF file. " if context.pdf_bytes is not None else ""
     return f"{intro}Text of the paper extracted from the PDF, page by page:\n\n{context.text}"
 
@@ -405,6 +422,18 @@ class AssistantClient:
             raise AssistantError(self._network_error(exc)) from exc
         return usage
 
+    def ask_text(
+        self,
+        context: PaperContext,
+        history: Sequence[ChatMessage],
+        question: str,
+        cancelled: Callable[[], bool] = lambda: False,
+    ) -> tuple[str, Usage]:
+        """The whole answer at once (the stream collected): for answers that are not shown while they come."""
+        pieces: list[str] = []
+        usage = self.ask(context, history, question, pieces.append, cancelled)
+        return "".join(pieces), usage
+
     # -- request bodies
     def _anthropic_body(self, context: PaperContext, messages: list[ChatMessage], model: str) -> dict[str, Any]:
         out: list[dict[str, Any]] = []
@@ -418,8 +447,8 @@ class AssistantClient:
                                    "data": base64.b64encode(context.pdf_bytes).decode("ascii")},
                         **({"cache_control": {"type": "ephemeral"}} if not context.text else {}),
                     })  # fmt: skip
-                if context.text or context.pdf_bytes is None:
-                    parts.append({"type": "text", "text": paper_message(context), "cache_control": {"type": "ephemeral"}})
+                if (intro := paper_message(context)) and (context.text or context.pdf_bytes is None):
+                    parts.append({"type": "text", "text": intro, "cache_control": {"type": "ephemeral"}})
                 parts.append({"type": "text", "text": message.text})
                 out.append({"role": "user", "content": parts})
             else:
@@ -442,8 +471,8 @@ class AssistantClient:
                     data = base64.b64encode(context.pdf_bytes).decode("ascii")
                     parts.append({"type": "file", "file": {"filename": context.pdf_name or "paper.pdf",
                                                             "file_data": f"data:application/pdf;base64,{data}"}})  # fmt: skip
-                if context.text or context.pdf_bytes is None:
-                    parts.append({"type": "text", "text": paper_message(context)})
+                if (intro := paper_message(context)) and (context.text or context.pdf_bytes is None):
+                    parts.append({"type": "text", "text": intro})
                 parts.append({"type": "text", "text": message.text})
                 out.append({"role": "user", "content": parts})
             else:
@@ -462,8 +491,8 @@ class AssistantClient:
                 if context.pdf_bytes is not None:
                     parts.append({"inlineData": {"mimeType": "application/pdf",
                                                  "data": base64.b64encode(context.pdf_bytes).decode("ascii")}})  # fmt: skip
-                if context.text or context.pdf_bytes is None:
-                    parts.append({"text": paper_message(context)})
+                if (intro := paper_message(context)) and (context.text or context.pdf_bytes is None):
+                    parts.append({"text": intro})
             parts.append({"text": message.text})
             contents.append({"role": role, "parts": parts})
         return {
@@ -473,7 +502,7 @@ class AssistantClient:
         }
 
     def _ollama_body(self, context: PaperContext, messages: list[ChatMessage], model: str) -> dict[str, Any]:
-        system = f"{system_prompt(context)}\n\n{paper_message(context)}"
+        system = "\n\n".join(part for part in (system_prompt(context), paper_message(context)) if part)
         out = [{"role": "system", "content": system}] + [{"role": m.role, "content": m.text} for m in messages]
         # Ollama's default context window is small: without num_ctx most of the paper would be dropped silently.
         needed = int(len(system) / 3.5) + sum(len(m.text) for m in messages) // 3 + self.settings.max_tokens + 1024
