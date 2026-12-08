@@ -34,7 +34,9 @@ from bibmanager.core import (
     PaperMetadata,
 )
 from bibmanager.core.bibtex_manager import escape_latex, is_generated_bib, protect_title, render_entry
+from bibmanager.core.database import SCHEMA_VERSION, Database
 from bibmanager.core.extractor import clean_markup, find_arxiv_ids, find_dois, read_pdf
+from bibmanager.core.models import MAX_RATING, STARRED_RATING
 from bibmanager.core.storage import base_citation_key, collision_suffixes, normalize_key_component
 
 from .conftest import CONFIG_PATH
@@ -730,7 +732,7 @@ def test_schema_v1_library_is_migrated_in_place(tmp_path: Path) -> None:
         assert (paper.favorite, paper.is_read, paper.tags, paper.meta.keywords) == (False, False, "", "")
         assert (paper.pdf_linked, paper.pdf_managed, paper.meta.extra_fields) == (False, True, {})
         assert [c.name for c in db.collections_of_paper(7)] == ["Thesis"]  # folder links survive the rebuild
-        assert db.conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 5
+        assert db.conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 6
         notnull = {r["name"]: r["notnull"] for r in db.conn.execute("PRAGMA table_info(papers)")}
         assert notnull["sha256"] == 0 and notnull["relative_pdf_path"] == 0
         assert db.conn.execute("PRAGMA foreign_key_check").fetchall() == []
@@ -738,6 +740,42 @@ def test_schema_v1_library_is_migrated_in_place(tmp_path: Path) -> None:
             db.insert_paper(sha256="y", citation_key="ANAND_2023", relative_pdf_path=None, meta=PaperMetadata())
         db.delete_paper(7)  # FTS trigger was re-created with the new table
         assert db.conn.execute("SELECT COUNT(*) FROM paper_collections").fetchone()[0] == 0
+
+
+def test_rating_sets_the_star_flag_and_a_bare_star_means_three(library: Library) -> None:
+    a = library.add_reference(meta("Anand", year=2023), None).paper
+    b = library.add_reference(meta("Rossi", year=2021), None).paper
+    assert (a.rating, a.favorite) == (0, False)
+    rated = library.update_flags(a.id, rating=4)
+    assert (rated.rating, rated.favorite) == (4, True)
+    assert library.update_flags(a.id, rating=9).rating == MAX_RATING  # clamped
+    starred = library.update_flags(b.id, favorite=True)  # the phone app and older JRefs only star
+    assert (starred.rating, starred.favorite) == (STARRED_RATING, True) == (3, True)
+    assert [p.id for p in library.favorite_papers()] == [a.id, b.id]
+    cleared = library.update_flags(a.id, rating=0)
+    assert (cleared.rating, cleared.favorite) == (0, False)
+    assert library.counts()["favorites"] == 1
+    library.update_flags(b.id, rating=2)
+    library.update_flags(b.id, favorite=False)
+    assert library.get_paper(b.id).rating == 0
+    assert library.update_flags(b.id, favorite=True).rating == 2  # starred again: its stars come back
+    assert set(bib_entries(library.bib.master_path)) == {"Anand_2023", "Rossi_2021"}  # never in the .bib
+
+
+def test_a_library_of_schema_v5_keeps_its_stars_as_three(tmp_path: Path) -> None:
+    path = tmp_path / "library.db"
+    with Database(path) as db:
+        db.conn.execute("DROP VIEW papers_view")
+        db.conn.execute("ALTER TABLE papers DROP COLUMN rating")
+        db.conn.execute("PRAGMA user_version = 5")
+        pid = db.insert_paper(sha256=None, citation_key="Gent_1996", relative_pdf_path=None,
+                              meta=PaperMetadata(title="A new constitutive relation", year=1996))  # fmt: skip
+        db.conn.execute("UPDATE papers SET favorite = 1 WHERE id = ?", (pid,))
+        db.conn.commit()
+    with Database(path) as db:
+        assert db.conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+        paper = db.get_paper(pid)
+        assert (paper.favorite, paper.rating) == (True, STARRED_RATING)
 
 
 def test_flags_views_and_thread_safe_duplicate_check(library: Library, make_pdf: Callable[..., Path]) -> None:

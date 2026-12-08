@@ -18,7 +18,9 @@ inside the folder of the manuscript you are writing.
   Each project writes `bibtex/<project>.bib` (and optionally a second copy wherever your `.tex` lives);
   acronyms and proper names in titles are protected with braces (`{Mullins}`, `{FEM}`).
 - **Search** over metadata and the full text of the PDFs (SQLite FTS5), with field syntax such as
-  `author:anand journal:solids year:2015-2020 is:unread`.
+  `author:anand journal:solids year:2015-2020 rating:>=4 is:unread`.
+- **Ratings** from one to five stars, set on the reference sheet, in the table, from the context menu or with the
+  keys `1`-`5` in the list (`0` clears); filter and sort by them.
 - Supplementary files per entry, notes, an inbox folder that imports whatever you save into it, and a
   Mendeley import that leaves your PDFs where they are.
 - **Several devices** (PCs and an Android app) share one library through any synchronised folder — Dropbox,
@@ -29,6 +31,9 @@ inside the folder of the manuscript you are writing.
 - **Manuscript check.** A project whose `.bib` is also written next to a manuscript compares the keys its `.tex`
   files cite with the project: cited but missing (one click adds those the library has), and never cited.
 - **Ask AI** about a paper in Study mode, with your own API key (OpenAI, Anthropic, Google) or a local model (Ollama).
+  Notes are Markdown with LaTeX mathematics: the preview and the answers show the formulas typeset
+  (`$...$`, `$$...$$`, `\(...\)`, `\[...\]`, `equation`/`align` environments, fenced `math`/`latex` blocks), and
+  copying them gives back their LaTeX.
 - **Fits the desktop.** Right-click › *Open With* lists the PDF viewers your system knows (Windows: the same
   list as Explorer, plus *Choose Another App…*) without changing the default one. Starting JRef again brings
   the open window to the front instead of a second copy, and the window adapts to narrow and portrait
@@ -40,7 +45,7 @@ inside the folder of the manuscript you are writing.
 
 The navy **shelf** on the left holds the **Inbox** (imports whose details still need a check), the **Library**,
 your **projects** (each with the state of its `.bib` file) and your **saved searches**. Above the list, **chips**
-filter by star, read state, PDF, project, year, author, venue and tag; the list shows one reference per row with
+filter by rating, read state, PDF, project, year, author, venue and tag; the list shows one reference per row with
 its citation key first (or a classic **table**, `Ctrl+2`). The **reference sheet** on the right edits the details
 and shows the `\cite` command and the exact BibTeX entry. `Ctrl+K` searches, or runs a command when you type `>`
 first; `Ctrl+J` opens **Study mode** (notes and Ask AI for one paper).
@@ -113,5 +118,6 @@ The core tests run without Qt; the GUI tests need PySide6 (`QT_QPA_PLATFORM=offs
 JRef is free software: you can redistribute it and/or modify it under the terms of the
 [GNU Affero General Public License](LICENSE), version 3 or (at your option) any later version. It is distributed
 without any warranty. The components it bundles keep their own licences, all compatible with this one: Qt for
-Python (LGPL-3.0), PyMuPDF (AGPL-3.0), Unidecode (GPL-2.0-or-later), httpx, bibtexparser and watchdog
-(permissive licences), Python (PSF), and the Source Serif 4 and JetBrains Mono fonts (OFL-1.1).
+Python (LGPL-3.0), PyMuPDF (AGPL-3.0), Unidecode (GPL-2.0-or-later), httpx, bibtexparser, watchdog and the
+formula typesetter ziamath with ziafont and latex2mathml (permissive licences), Python (PSF), the Source Serif 4,
+JetBrains Mono and STIX Two Math fonts (OFL-1.1) and DejaVu Sans (Bitstream Vera licence).

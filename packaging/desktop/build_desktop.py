@@ -74,7 +74,22 @@ def pyinstaller(work: Path, version: str, icon: Path | None) -> Path:
          "--distpath", str(work / "dist"), "--workpath", str(work / "build"), str(HERE / "jref.spec")],
         env=env,
     )  # fmt: skip
+    check_bundle(work / "dist")
     return work / "dist"
+
+
+# Files loaded at run time that PyInstaller only bundles because the spec lists them (a missing one does not
+# stop JRef from starting, so the smoke test would not notice): the formula typesetter of the notes.
+BUNDLE_FILES = ("STIXTwoMath-Regular.ttf", "DejaVuSans.ttf", "unimathsymbols.txt")
+
+
+def check_bundle(dist: Path) -> None:
+    names = {p.name for p in dist.rglob("*")}
+    missing = [name for name in BUNDLE_FILES if name not in names]
+    if not any(name.startswith("QtSvg") for name in names):
+        missing.append("PySide6.QtSvg")
+    if missing:
+        raise SystemExit(f"the bundle lacks {', '.join(missing)}")
 
 
 # --------------------------------------------------------------------------- macOS
@@ -141,7 +156,8 @@ def build_deb(work: Path, out: Path, version: str) -> Path:
         f"Upstream-Name: JRef\nSource: {HOMEPAGE}\n\n"
         "Files: *\nCopyright: JC\nLicense: AGPL-3.0-or-later\n"
         " The full text is in /opt/jref/_internal/LICENSE. The bundled components keep their own licences\n"
-        " (Qt and PySide6: LGPL-3.0; PyMuPDF: AGPL-3.0; Python: PSF-2.0; fonts: OFL-1.1).\n",
+        " (Qt and PySide6: LGPL-3.0; PyMuPDF: AGPL-3.0; Python: PSF-2.0; ziamath, ziafont, latex2mathml: MIT;\n"
+        " fonts: OFL-1.1, DejaVu Sans: Bitstream Vera licence).\n",
         encoding="utf-8",
     )
     for path in root.rglob("*"):  # dpkg wants sane permissions whatever the umask of the build machine

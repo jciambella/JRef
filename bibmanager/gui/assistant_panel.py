@@ -33,7 +33,6 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QSpinBox,
-    QTextBrowser,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -58,6 +57,7 @@ from ..core.library import Library
 from ..core.models import Paper
 from ..core.secrets import KeyStore
 from . import icons
+from .mathview import MarkdownView
 
 log = logging.getLogger(__name__)
 
@@ -368,7 +368,7 @@ class AssistantPanel(QWidget):
         self.info.linkActivated.connect(self._on_info_link)
         layout.addWidget(self.info)
 
-        self.transcript = QTextBrowser()
+        self.transcript = MarkdownView()
         self.transcript.setObjectName("assistantTranscript")
         self.transcript.setFrameShape(QFrame.Shape.NoFrame)
         self.transcript.setOpenExternalLinks(True)
@@ -719,7 +719,7 @@ class AssistantPanel(QWidget):
         self._update_state(error=message)
 
     def _render(self) -> None:
-        """The conversation as Markdown (answers are Markdown; LaTeX is shown as written)."""
+        """The conversation as Markdown, formulas typeset (answers are Markdown with LaTeX mathematics)."""
         conversation = self.conversations.get(self.paper.id) if self.paper else None
         if conversation is None or not conversation.exchanges:
             title = escape(self.paper.meta.title or self.paper.citation_key) if self.paper else ""
@@ -746,7 +746,7 @@ class AssistantPanel(QWidget):
             parts.append("\n---\n")
         bar = self.transcript.verticalScrollBar()
         at_end = bar.value() >= bar.maximum() - 4
-        self.transcript.setMarkdown("\n\n".join(parts))
+        self.transcript.show_markdown("\n\n".join(parts))
         if at_end or self._job is not None:
             bar.setValue(bar.maximum())
 

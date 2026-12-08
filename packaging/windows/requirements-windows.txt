@@ -8,3 +8,6 @@ httpx==0.28.1
 bibtexparser==2.1.0
 Unidecode==1.4.0
 watchdog==6.0.0
+ziamath==0.13
+ziafont==0.11
+latex2mathml==3.81.1

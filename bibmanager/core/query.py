@@ -7,6 +7,7 @@ Syntax (terms are combined with AND; matching ignores case and accents)::
     author:anand  au:"van der"     field qualifiers (see FIELDS for names and short aliases)
     journal:solids  in:"J. Mech"   publication (journal, proceedings, school...)
     year:2020  year:2015-2020  year:>=2018  year:<2000  year:2018-
+    rating:4  rating:>=3  rating:2-4  rating:0     stars (0 = not rated; also stars:)
     tag:review  kw:hydrogel  folder:thesis  type:book  key:anand_2023  doi:10.1016
     is:starred  is:unread  is:read  is:review  is:mine  is:opened
     has:pdf  has:notes  has:doi  has:supp  has:project
@@ -31,6 +32,7 @@ FIELDS: dict[str, tuple[str, ...]] = {
     "title": ("title", "ti", "t"),
     "journal": ("journal", "published", "publication", "in", "j", "source", "venue", "booktitle"),
     "year": ("year", "y", "yr"),
+    "rating": ("rating", "stars", "rated"),
     "tag": ("tag", "tags", "mytag"),
     "keyword": ("keyword", "keywords", "kw"),
     "abstract": ("abstract", "abs"),
@@ -44,7 +46,8 @@ FIELDS: dict[str, tuple[str, ...]] = {
 }
 ALIASES = {alias: name for name, aliases in FIELDS.items() for alias in aliases}
 FLAGS = {
-    "is": {"favorite", "favourite", "fav", "starred", "read", "unread", "review", "mine", "linked", "opened"},
+    "is": {"favorite", "favourite", "fav", "starred", "rated", "read", "unread", "review", "mine", "linked",
+           "opened"},
     "has": {"pdf", "file", "notes", "note", "doi", "abstract", "tags", "tag", "supp", "supplement", "supplementary", "si",
             "project", "folder"},
 }
@@ -55,6 +58,8 @@ SCOPES = ("all", *ALL_FIELDS[:-1], "folder")  # what the search box menu offers
 _TOKEN = re.compile(r'(-?)(?:([A-Za-z_]+):)?("([^"]*)"?|\S+)')
 _YEAR_RANGE = re.compile(r"^(\d{4})?\s*(?:-|\.\.)\s*(\d{4})?$")
 _YEAR_CMP = re.compile(r"^(<=|>=|<|>|=)?\s*(\d{4})$")
+_RATING_RANGE = re.compile(r"^([0-5])?\s*(?:-|\.\.)\s*([0-5])?$")
+_RATING_CMP = re.compile(r"^(<=|>=|<|>|=)?\s*([0-5])$")
 
 
 def fold(text: str) -> str:
@@ -65,9 +70,9 @@ def fold(text: str) -> str:
 @dataclass(frozen=True, slots=True)
 class Term:
     field: str | None  # canonical field, "is"/"has" for flags, None = free text (scope)
-    value: str  # folded text, flag name, or "" for year terms
+    value: str  # folded text, flag name, or "" for year and rating terms
     negate: bool = False
-    year_min: int | None = None
+    year_min: int | None = None  # bounds of a year or rating term (inclusive)
     year_max: int | None = None
 
 
@@ -93,19 +98,21 @@ class Query:
         return bool(self.terms)
 
 
-def _year_term(value: str, negate: bool) -> Term | None:
+def _year_term(value: str, negate: bool, name: str = "year") -> Term | None:
+    """A year (or, with ``name="rating"``, a number of stars): one value, a comparison or a range."""
     value = value.strip()
-    if m := _YEAR_RANGE.match(value):
+    range_re, cmp_re = (_RATING_RANGE, _RATING_CMP) if name == "rating" else (_YEAR_RANGE, _YEAR_CMP)
+    if m := range_re.match(value):
         if not (m.group(1) or m.group(2)):
             return None
         low = int(m.group(1)) if m.group(1) else None
         high = int(m.group(2)) if m.group(2) else None
-        return Term("year", "", negate, low, high)
-    if m := _YEAR_CMP.match(value):
-        op, year = m.group(1) or "=", int(m.group(2))
-        low, high = {"=": (year, year), ">": (year + 1, None), ">=": (year, None), "<": (None, year - 1),
-                     "<=": (None, year)}[op]  # fmt: skip
-        return Term("year", "", negate, low, high)
+        return Term(name, "", negate, low, high)
+    if m := cmp_re.match(value):
+        op, number = m.group(1) or "=", int(m.group(2))
+        low, high = {"=": (number, number), ">": (number + 1, None), ">=": (number, None), "<": (None, number - 1),
+                     "<=": (None, number)}[op]  # fmt: skip
+        return Term(name, "", negate, low, high)
     return None
 
 
@@ -128,8 +135,8 @@ def parse_query(text: str) -> Query:
                 query.terms.append(Term(None, fold(f"{prefix}:{raw}"), negate))
             continue
         name = ALIASES.get(prefix) if prefix else None
-        if name == "year":
-            term = _year_term(raw, negate)
+        if name in ("year", "rating"):
+            term = _year_term(raw, negate, name)
             if term is not None:
                 query.terms.append(term)
                 continue
@@ -148,6 +155,7 @@ class SearchRecord:
     year: int | None
     flags: frozenset[str]
     all_text: str = ""
+    rating: int = 0
 
 
 def build_record(paper: Paper, folders: Iterable[str] = ()) -> SearchRecord:
@@ -194,10 +202,11 @@ def build_record(paper: Paper, folders: Iterable[str] = ()) -> SearchRecord:
     }
     flags.discard("")
     all_text = " \n".join(folded[name] for name in ALL_FIELDS)
-    return SearchRecord(folded, m.year, frozenset(flags), all_text)
+    return SearchRecord(folded, m.year, frozenset(flags), all_text, paper.rating)
 
 
-_FLAG_SYNONYMS = {"favourite": "favorite", "fav": "favorite", "starred": "favorite", "file": "pdf", "note": "notes",
+_FLAG_SYNONYMS = {"favourite": "favorite", "fav": "favorite", "starred": "favorite", "rated": "favorite", "file": "pdf",
+                  "note": "notes",
                   "tag": "tags", "supplement": "supp", "supplementary": "supp", "si": "supp",
                   "folder": "project"}  # fmt: skip
 
@@ -205,12 +214,13 @@ _FLAG_SYNONYMS = {"favourite": "favorite", "fav": "favorite", "starred": "favori
 def _term_matches(term: Term, record: SearchRecord, scope: str) -> bool:
     if term.field in ("is", "has"):
         return _FLAG_SYNONYMS.get(term.value, term.value) in record.flags
-    if term.field == "year" and (term.year_min is not None or term.year_max is not None):
-        if record.year is None:
+    if term.field in ("year", "rating") and (term.year_min is not None or term.year_max is not None):
+        number = record.year if term.field == "year" else record.rating
+        if number is None:
             return False
-        if term.year_min is not None and record.year < term.year_min:
+        if term.year_min is not None and number < term.year_min:
             return False
-        return term.year_max is None or record.year <= term.year_max
+        return term.year_max is None or number <= term.year_max
     if term.field is None:
         haystack = record.all_text if scope == "all" else record.fields.get(scope, "")
         return term.value in haystack
@@ -247,11 +257,12 @@ SYNTAX_HELP = (
     ('author:"van der giessen"', "a phrase inside one field"),
     ("venue:solids", "journal, proceedings, school (also journal:, in:)"),
     ("year:2020, year:2015-2020, year:>=2018", "year or range"),
+    ("rating:>=4, rating:3, rating:0", "number of stars (0 = not rated; also stars:)"),
     ("title:wrinkling", "title"),
     ("tag:review, kw:hydrogel", "your tags, author keywords"),
     ("project:thesis, type:book, key:anand", "project, entry type, citation key"),
     ("doi:10.1016", "DOI, arXiv ID, ISBN, ISSN, PMID"),
-    ("is:starred, is:unread, has:pdf", "flags (also is:mine, is:opened, has:notes, has:supp)"),
+    ("is:rated, is:unread, has:pdf", "flags (also is:mine, is:opened, has:notes, has:supp)"),
     ("-has:project", "in no project"),
     ("-tag:review, -smith", "exclude"),
 )

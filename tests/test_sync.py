@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -92,6 +93,7 @@ def snapshot(lib: Library) -> dict[str, Any]:
             p.relative_pdf_path,
             p.sha256,
             p.favorite,
+            p.rating,
             p.is_read,
             p.tags,
             p.notes,
@@ -554,7 +556,8 @@ def test_three_devices_converge_whatever_the_order_of_edits_and_deliveries(
             lib.add_reference(info, folder)
         elif choice < 0.45:
             paper = rng.choice(papers)
-            lib.update_flags(paper.id, favorite=rng.random() < 0.5, tags=rng.choice(["a", "b; c", ""]),
+            stars = {"favorite": rng.random() < 0.5} if rng.random() < 0.5 else {"rating": rng.randrange(6)}
+            lib.update_flags(paper.id, **stars, tags=rng.choice(["a", "b; c", ""]),
                              notes=f"note {rng.randrange(100)}")  # fmt: skip
         elif choice < 0.60:
             paper = rng.choice(papers)
@@ -657,3 +660,51 @@ def test_library_moves_to_the_folder_of_its_linked_pdfs_without_copying_them(
     phone = devices.library("phone", papers_dir, **phone_config(devices, papers_dir))
     phone.sync_now()
     assert all(phone.pdf_available(p) for p in phone.papers()) and len(phone.papers()) == 2
+
+
+# =========================================================================== ratings (schema v6)
+def test_ratings_travel_between_devices_and_a_star_from_an_older_jref_means_three(
+    tmp_path: Path, devices: Devices
+) -> None:
+    root = tmp_path / "Shared"
+    desk = devices.library("desk", root)
+    paper = desk.add_reference(meta("Treloar", year=1944), None).paper
+    other = desk.add_reference(meta("Rivlin", year=1948), None).paper
+    desk.update_flags(paper.id, rating=4)
+    phone = devices.library("phone", root, **phone_config(devices, root))
+    sync_all(desk, phone)
+    on_phone = phone.db.get_paper_by_citation_key("Treloar_1944")
+    assert on_phone is not None and (on_phone.rating, on_phone.favorite) == (4, True)
+
+    # An older JRef knows only the star: its change carries "favorite" alone, never "rating".
+    older = "0123456789abcdef"
+    journal = root / "sync" / older / "000001.jsonl"
+    journal.parent.mkdir(parents=True)
+    (journal.parent / "device.json").write_text(json.dumps({"id": older, "name": "old laptop", "app": "JRef 0.9.0"}))
+    uid = desk.db.conn.execute("SELECT uid FROM papers WHERE id = ?", (other.id,)).fetchone()[0]
+    stamp = f"{int(time.time() * 1000) + 1000:013d}.00000.{older}"
+    journal.write_text(json.dumps({"k": "p", "u": uid, "f": {"favorite": 1}, "t": stamp}) + "\n")
+    sync_all(desk, phone)
+    for lib in (desk, phone):
+        starred = lib.db.get_paper_by_citation_key("Rivlin_1948")
+        assert starred is not None and (starred.rating, starred.favorite) == (3, True)
+    phone.update_flags(on_phone.id, rating=0)  # clearing the rating unstars it everywhere
+    sync_all(desk, phone)
+    assert desk.get_paper(paper.id).rating == 0 and not desk.get_paper(paper.id).favorite
+    assert snapshot(desk) == snapshot(phone)
+
+
+def test_upgrading_to_ratings_does_not_journal_every_paper_again(tmp_path: Path, devices: Devices) -> None:
+    root = tmp_path / "Shared"
+    desk = devices.library("desk", root)
+    for year in (2001, 2002, 2003):
+        desk.add_reference(meta("Ogden", year=year), None)
+    desk.sync_now()
+    with desk.db.transaction():  # the shadow as JRef 0.9 left it: no "rating" in the journaled state
+        for uid, data in desk.db.conn.execute("SELECT uid, data FROM sync_shadow WHERE kind = 'p'").fetchall():
+            state = json.loads(data)
+            state.pop("rating", None)
+            desk.db.conn.execute(
+                "UPDATE sync_shadow SET data = ? WHERE kind = 'p' AND uid = ?", (json.dumps(state), uid)
+            )
+    assert desk.sync.push(force=True) == 0

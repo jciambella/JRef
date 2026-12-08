@@ -40,6 +40,7 @@ from PySide6.QtGui import (
     QAction,
     QActionGroup,
     QCloseEvent,
+    QCursor,
     QDesktopServices,
     QDragEnterEvent,
     QDragMoveEvent,
@@ -47,6 +48,7 @@ from PySide6.QtGui import (
     QFontMetrics,
     QGuiApplication,
     QIcon,
+    QKeyEvent,
     QKeySequence,
     QMouseEvent,
     QResizeEvent,
@@ -115,6 +117,7 @@ from .paper_model import (
     DEFAULT_HIDDEN,
     DEFAULT_ORDER,
     DEFAULT_WIDTHS,
+    FIXED_COLUMNS,
     ICON_COLUMNS,
     PAPER_ID_ROLE,
     TABLE_COLUMNS,
@@ -122,10 +125,12 @@ from .paper_model import (
     IconDelegate,
     PaperFilterProxy,
     PaperTableModel,
+    RatingDelegate,
     ReferenceDelegate,
     TwoLineDelegate,
     paper_ids_from_mime,
 )
+from .rating import fill_rating_menu
 from .sidebar import NODE_TITLES, CollectionTree, Node, NodeKind, Shelf
 from .study import StudyView
 from .workers import (
@@ -163,6 +168,7 @@ SORTS: dict[str, tuple[str, Col, Qt.SortOrder]] = {
     "title": ("Title, A to Z", Col.TITLE, Qt.SortOrder.AscendingOrder),
     "author": ("First author, A to Z", Col.AUTHORS, Qt.SortOrder.AscendingOrder),
     "key": ("Citation key, A to Z", Col.CITATION_KEY, Qt.SortOrder.AscendingOrder),
+    "rating": ("Rating, best first", Col.FAVORITE, Qt.SortOrder.DescendingOrder),
 }
 DEFAULT_SORT = "added"
 LIST_BESIDE_SHEET_WIDTH = 720  # narrower: the reference sheet goes below the list
@@ -220,6 +226,8 @@ class DocumentTable(QTableView):
     """The reference list. Rows view: one painted cell per reference (key, title, authors, venue, glyphs); table
     view: sortable columns. Drags references out (to projects, or ``\\cite{}`` into an editor), accepts files in."""
 
+    ratingKeyPressed = Signal(int)  # 0-5 typed in the list: rate the selection
+
     def __init__(self, parent: QWidget | None = None, on_add: Callable[[], object] = lambda: None) -> None:
         super().__init__(parent)
         self.setObjectName("documents")
@@ -253,6 +261,8 @@ class DocumentTable(QTableView):
         icon_delegate = IconDelegate(self)
         for col in ICON_COLUMNS:
             self.setItemDelegateForColumn(int(col), icon_delegate)
+        self.rating_delegate = RatingDelegate(self)
+        self.setItemDelegateForColumn(int(Col.FAVORITE), self.rating_delegate)
         self.reference_delegate = ReferenceDelegate(self)
         self.setItemDelegateForColumn(int(Col.REFERENCE), self.reference_delegate)
         self.empty_state = EmptyState(self.viewport(), on_add)
@@ -279,6 +289,13 @@ class DocumentTable(QTableView):
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
         self.empty_state.setGeometry(self.viewport().rect())
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        mods = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+        if Qt.Key.Key_0 <= event.key() <= Qt.Key.Key_5 and not mods and self.selectionModel().hasSelection():
+            self.ratingKeyPressed.emit(event.key() - Qt.Key.Key_0)
+            return
+        super().keyPressEvent(event)
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         row = self.rowAt(int(event.position().y()))
@@ -838,7 +855,9 @@ class MainWindow(QMainWindow):
         self.table.selectionModel().selectionChanged.connect(self._on_selection_changed)
         self.table.doubleClicked.connect(lambda _index: self.open_selected())
         self.table.clicked.connect(self._on_table_clicked)
-        self.table.reference_delegate.starClicked.connect(self._toggle_star)
+        self.table.reference_delegate.starClicked.connect(self._rating_popup)
+        self.table.rating_delegate.ratingClicked.connect(self._set_rating)
+        self.table.ratingKeyPressed.connect(self._rate_selected)
         self.table.customContextMenuRequested.connect(self._table_menu)
         self.table.horizontalHeader().customContextMenuRequested.connect(self._header_menu)
         self.table.horizontalHeader().sortIndicatorChanged.connect(self._on_header_sorted)
@@ -855,7 +874,7 @@ class MainWindow(QMainWindow):
         sheet.addSupplementsRequested.connect(self.add_supplements_dialog)
         sheet.projectToggled.connect(self._on_project_toggled)
         sheet.newProjectRequested.connect(self._new_project_for_selection)
-        sheet.favoriteToggled.connect(lambda: self._toggle_star(sheet.paper_id) if sheet.paper_id else None)
+        sheet.ratingChosen.connect(lambda stars: self._set_rating(sheet.paper_id, stars) if sheet.paper_id else None)
         sheet.citeCopied.connect(self.notify)
         sheet.studyRequested.connect(self.enter_study)
         self.study.closeRequested.connect(self.exit_study)
@@ -907,7 +926,7 @@ class MainWindow(QMainWindow):
 
     def _fix_resize_modes(self) -> None:
         header = self.table.horizontalHeader()
-        for col in ICON_COLUMNS:
+        for col in FIXED_COLUMNS:
             header.setSectionResizeMode(int(col), QHeaderView.ResizeMode.Fixed)
             header.resizeSection(int(col), DEFAULT_WIDTHS[col])
         if self.view_mode == VIEW_ROWS:
@@ -1370,9 +1389,7 @@ class MainWindow(QMainWindow):
 
     def save_current_search(self) -> None:
         parts = [self.search.text().strip()] if not self.search.text().startswith(">") else []
-        parts += [term for term, chip in self.filters.toggles.items() if chip.isChecked()]
-        if self.filters._year is not None:
-            parts.append(self.filters._year[1])
+        parts += self.filters.chip_terms()
         query = " ".join(p for p in parts if p)
         name, ok = QInputDialog.getText(self, "Save Search", f"Name for the search  {query or '(every reference)'}:")
         if not ok or not name.strip():
@@ -1693,12 +1710,26 @@ class MainWindow(QMainWindow):
             self._refresh_paper(self.library.update_flags(pid, **flags))
         self._refresh_counts()
 
-    def _toggle_star(self, paper_id: int | None) -> None:
+    def _set_rating(self, paper_id: int | None, stars: int) -> None:
+        if paper_id is not None:
+            self._apply_flags([paper_id], rating=stars)
+
+    def _rate_selected(self, stars: int) -> None:
+        ids = [p.id for p in self.selected_papers()]
+        if ids:
+            self._apply_flags(ids, rating=stars)
+            self.notify(f"Rated {stars} star{'s' if stars != 1 else ''}" if stars else "Rating cleared")
+
+    def _rating_popup(self, paper_id: int | None) -> None:
+        """The ratings at the mouse (the star of a row in the rows view was clicked)."""
         if paper_id is None:
             return
         row = self.model.row_of(paper_id)
         paper = self.model.paper(row) if row is not None else self.library.get_paper(paper_id)
-        self._apply_flags([paper_id], favorite=not paper.favorite)
+        menu = self._rating_menu = QMenu(self)  # kept: popup() returns at once
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        fill_rating_menu(menu, paper.rating, partial(self._set_rating, paper_id))
+        menu.popup(QCursor.pos())
 
     def _on_table_clicked(self, index: QModelIndex) -> None:
         if not index.isValid():
@@ -1708,9 +1739,7 @@ class MainWindow(QMainWindow):
         if row is None:
             return
         paper = self.model.paper(row)
-        if index.column() == Col.FAVORITE:
-            self._apply_flags([pid], favorite=not paper.favorite)
-        elif index.column() == Col.READ:
+        if index.column() == Col.READ:
             self._apply_flags([pid], is_read=not paper.is_read)
 
     def delete_selected(self) -> None:
@@ -2532,15 +2561,15 @@ class MainWindow(QMainWindow):
         self._menu_action(mark, "Read", lambda: self._apply_flags(ids, is_read=True))
         self._menu_action(mark, "Unread", lambda: self._apply_flags(ids, is_read=False))
         mark.addSeparator()
-        starred = not all(p.favorite for p in papers)
-        self._menu_action(mark, "Starred" if starred else "Not Starred",
-                          lambda: self._apply_flags(ids, favorite=starred), icons.star(True))  # fmt: skip
         mine = not all(p.my_publication for p in papers)
         self._menu_action(mark, "Authored by Me" if mine else "Not Authored by Me",
                           lambda: self._apply_flags(ids, my_publication=mine), icons.person())  # fmt: skip
         if any(p.needs_review for p in papers):
             mark.addSeparator()
             mark.addAction(self.act_verify)
+        ratings = {p.rating for p in papers}
+        fill_rating_menu(menu.addMenu(icons.star(True), "Rating"), ratings.pop() if len(ratings) == 1 else None,
+                         lambda stars: self._apply_flags(ids, rating=stars))  # fmt: skip
         projects = menu.addMenu(icons.project(on_shelf=False), "Add to Project")
         entries = self._folder_entries()
         if not entries:

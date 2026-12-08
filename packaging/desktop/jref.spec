@@ -5,7 +5,7 @@ import os
 import sys
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_submodules
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 HERE = Path(SPECPATH).resolve()
 REPO = HERE.parents[1]
@@ -20,6 +20,9 @@ datas = [
     (str(REPO / "bibmanager" / "gui" / "assets"), "bibmanager/gui/assets"),
     (str(REPO / "bibmanager" / "gui" / "fonts"), "bibmanager/gui/fonts"),
 ]
+# the formula typesetter of the notes (gui/mathview.py): its math and text fonts and the symbol table
+for package in ("ziamath", "ziafont", "latex2mathml"):
+    datas += collect_data_files(package)
 # Modules imported lazily inside functions are found too, but listing the package keeps optional paths safe;
 # bibmanager.mobile is the Android interface (Kivy) and is not part of the desktop application.
 hiddenimports = collect_submodules("bibmanager", filter=lambda name: not name.startswith("bibmanager.mobile"))

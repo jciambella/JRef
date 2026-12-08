@@ -83,7 +83,7 @@ WEB_APPS: tuple[tuple[str, str], ...] = (
 QUICK_QUESTIONS: tuple[tuple[str, str], ...] = (
     ("Summary", "Summarise the paper: research question, method, main results and conclusions."),
     ("Assumptions", "List the main modelling assumptions and hypotheses, with the page where each is stated."),
-    ("Key equations", "Which are the key equations of the paper? Write them in LaTeX and explain each symbol."),
+    ("Key equations", "Which are the key equations? Give each as a $$...$$ formula and explain its symbols."),
     ("Method", "Describe the method or numerical/experimental procedure step by step."),
     ("Limitations", "What are the limitations of this work, those stated by the authors and others you see?"),
     ("Cite it for", "In one or two sentences each: for which claims could I cite this paper in my own work?"),
@@ -205,7 +205,8 @@ SYSTEM_PROMPT = """You are a research assistant helping a scientist read one pap
 Answer from the paper (and its supplementary material, when given). When a statement comes from the paper, give the
 page as (p. N). If the paper does not answer the question, say so first; then you may add general knowledge, clearly
 labelled as not from the paper. Do not invent results, equations, numbers or references. Write mathematics in LaTeX
-($...$ inline, $$...$$ displayed). Be precise and concise; answer in the language of the question."""
+($...$ inline, $$...$$ displayed), never in code blocks: it is typeset. Be precise and concise; answer in the language
+of the question."""
 
 
 def system_prompt(context: PaperContext) -> str:

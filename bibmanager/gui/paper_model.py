@@ -16,6 +16,7 @@ from PySide6.QtCore import (
     QMimeData,
     QModelIndex,
     QPersistentModelIndex,
+    QPoint,
     QRect,
     QRectF,
     QSize,
@@ -30,6 +31,9 @@ from unidecode import unidecode
 from ..core.models import Paper, split_list_field
 from ..core.query import Query, SearchRecord, build_record, matches, parse_query
 from . import icons, theme
+from .rating import next_rating, paint_stars, rating_tooltip, star_at, stars_width
+
+RATING_STAR = 12  # px, stars of the table's rating column
 
 PAPER_MIME = "application/x-bibmanager-paper-ids"
 SORT_ROLE = Qt.ItemDataRole.UserRole + 1
@@ -56,7 +60,7 @@ class Col(IntEnum):
 
 
 HEADERS = {
-    Col.FAVORITE: "",
+    Col.FAVORITE: "Rating",
     Col.READ: "",
     Col.FILE: "",
     Col.AUTHORS: "Authors",
@@ -72,11 +76,12 @@ HEADERS = {
 }
 COLUMN_NAMES = {
     **HEADERS,
-    Col.FAVORITE: "Starred",
+    Col.FAVORITE: "Rating (0-5 stars)",
     Col.READ: "Unread marker",
     Col.FILE: "Files",
 }
-ICON_COLUMNS = frozenset({Col.FAVORITE, Col.READ, Col.FILE})
+ICON_COLUMNS = frozenset({Col.READ, Col.FILE})
+FIXED_COLUMNS = ICON_COLUMNS | {Col.FAVORITE}  # not resizable: the rating column holds five stars
 # Table view: what is shown by default and in which order (the rows view shows Col.REFERENCE alone).
 DEFAULT_HIDDEN = frozenset({Col.READ, Col.FOLDERS, Col.DOI, Col.REFERENCE, Col.OPENED})
 DEFAULT_ORDER = (
@@ -85,7 +90,7 @@ DEFAULT_ORDER = (
 )  # fmt: skip
 TABLE_COLUMNS = tuple(c for c in DEFAULT_ORDER if c != Col.REFERENCE)
 DEFAULT_WIDTHS = {
-    Col.FAVORITE: 32,
+    Col.FAVORITE: stars_width(RATING_STAR) + 14,
     Col.READ: 24,
     Col.FILE: 34,
     Col.AUTHORS: 160,
@@ -217,8 +222,6 @@ class PaperTableModel(QAbstractTableModel):
                 Col.OPENED: format_added(paper.last_opened_at),
             }.get(col)
         if role == Qt.ItemDataRole.DecorationRole:
-            if col == Col.FAVORITE:
-                return icons.star(paper.favorite)
             if col == Col.READ:
                 return icons.read_dot(not paper.is_read)
             if col == Col.FILE:
@@ -228,7 +231,7 @@ class PaperTableModel(QAbstractTableModel):
             return None
         if role == SORT_ROLE:
             return {
-                Col.FAVORITE: int(paper.favorite),
+                Col.FAVORITE: paper.rating,
                 Col.READ: int(not paper.is_read),
                 Col.FILE: (0 if paper.has_pdf else 2) - (1 if paper.attachments else 0),
                 Col.AUTHORS: _fold(meta.authors_inverted()),
@@ -248,7 +251,7 @@ class PaperTableModel(QAbstractTableModel):
             return paper
         if role == Qt.ItemDataRole.ToolTipRole:
             if col == Col.FAVORITE:
-                return "Starred" if paper.favorite else "Click to star"
+                return rating_tooltip(paper.rating)
             if col == Col.READ:
                 return "Unread" if not paper.is_read else "Read"
             if col == Col.FILE:
@@ -280,9 +283,7 @@ class PaperTableModel(QAbstractTableModel):
         if role == Qt.ItemDataRole.DisplayRole:
             return HEADERS[col]
         if role == Qt.ItemDataRole.DecorationRole:
-            return {Col.FAVORITE: icons.star(False), Col.READ: icons.unread_header(), Col.FILE: icons.document()}.get(
-                col
-            )
+            return {Col.READ: icons.unread_header(), Col.FILE: icons.document()}.get(col)
         if role == Qt.ItemDataRole.ToolTipRole:
             return COLUMN_NAMES[col]
         return None
@@ -540,12 +541,44 @@ class IconDelegate(QStyledItemDelegate):
             icon.paint(painter, x, y, size, size)
 
 
+class RatingDelegate(QStyledItemDelegate):
+    """Table view: the rating as five stars; a click on a star sets it (on the current one, clears it)."""
+
+    ratingClicked = Signal(int, int)  # paper id, new rating
+    LEFT = 7
+
+    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: Index) -> None:
+        _paint_row_background(painter, option, index)
+        paper: Paper | None = index.data(PAPER_ROLE)
+        if paper is None:
+            return
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        paint_stars(painter, QPoint(option.rect.left() + self.LEFT, option.rect.top() + 12), RATING_STAR, paper.rating)
+        painter.restore()
+
+    def editorEvent(
+        self, event: QEvent, model: QAbstractItemModel, option: QStyleOptionViewItem, index: Index
+    ) -> bool:
+        if (
+            event.type() == QEvent.Type.MouseButtonRelease
+            and isinstance(event, QMouseEvent)
+            and event.button() == Qt.MouseButton.LeftButton
+        ):
+            paper: Paper | None = index.data(PAPER_ROLE)
+            clicked = star_at(event.position().toPoint().x(), option.rect.left() + self.LEFT, RATING_STAR)
+            if paper is not None and clicked:
+                self.ratingClicked.emit(paper.id, next_rating(paper.rating, clicked))
+                return True
+        return super().editorEvent(event, model, option, index)
+
+
 class ReferenceDelegate(QStyledItemDelegate):
     """Rows view: the citation key in a badge, the title (serif, bold while unread) over authors · venue, and
-    the status glyphs on the right (notes, supplementary files, PDF, star). When the list is sorted by year,
+    the status glyphs on the right (notes, supplementary files, PDF, rating). When the list is sorted by year,
     the year is printed in a left gutter on the first row of each year."""
 
-    starClicked = Signal(int)  # paper id
+    starClicked = Signal(int)  # paper id: the rating star was clicked (the window offers the ratings)
 
     PAD_X, PAD_Y, GUTTER, KEY_W, GLYPH = 14, 10, 52, 184, 16
 
@@ -620,8 +653,16 @@ class ReferenceDelegate(QStyledItemDelegate):
         right = rect.right() - self.PAD_X
         glyph_top = top + 2
         star = self._star_rect(rect)
-        icons.star(paper.favorite).paint(painter, star)
+        icons.star(paper.rating > 0).paint(painter, star)
         right = star.left() - 10
+        if paper.rating:  # the number of stars, left of the star
+            painter.setFont(meta_font)
+            painter.setPen(theme.qcolor(t.text_secondary))
+            digit = str(paper.rating)
+            width = QFontMetrics(meta_font).horizontalAdvance(digit)
+            painter.drawText(QRectF(star.left() - 3 - width, glyph_top - 1, width, self.GLYPH + 2),
+                             int(Qt.AlignmentFlag.AlignVCenter), digit)  # fmt: skip
+            right = star.left() - 3 - width - 10
         if paper.has_pdf:
             icons.pdf_file().paint(painter, QRect(right - self.GLYPH, glyph_top, self.GLYPH, self.GLYPH))
             right -= self.GLYPH + 10

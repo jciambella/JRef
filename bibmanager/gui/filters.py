@@ -32,7 +32,6 @@ from .paper_model import facet_values
 
 # (label, query term) of the on/off chips
 TOGGLE_CHIPS: tuple[tuple[str, str], ...] = (
-    ("Starred", "is:starred"),
     ("Unread", "is:unread"),
     ("Has PDF", "has:pdf"),
     ("In no project", "-has:project"),
@@ -40,6 +39,15 @@ TOGGLE_CHIPS: tuple[tuple[str, str], ...] = (
 # (label, facet kind of paper_model.facet_values) of the chips that open a list of values
 FACET_CHIPS: tuple[tuple[str, str], ...] = (("Author", "authors"), ("Venue", "publications"), ("Tag", "tags"))
 FACET_MENU_LIMIT = 30
+# (label, query term) of the Rating chip's menu, after "Any rating"
+RATING_FILTERS: tuple[tuple[str, str], ...] = (
+    ("★★★★★", "rating:5"),
+    ("★★★★ or more", "rating:>=4"),
+    ("★★★ or more", "rating:>=3"),
+    ("★★ or more", "rating:>=2"),
+    ("Rated", "is:rated"),
+    ("Not rated", "rating:0"),
+)
 
 
 def year_ranges(today: date | None = None) -> list[tuple[str, str]]:
@@ -77,9 +85,16 @@ class FilterBar(QWidget):
         self.setObjectName("filterBar")
         self._papers = papers
         self._year: tuple[str, str] | None = None  # (label, query term)
+        self._rating: tuple[str, str] | None = None  # (label, query term)
         self._facets: dict[str, str] = {}
         row = FlowLayout(self, spacing=8)
         row.setContentsMargins(0, 2, 0, 12)
+        self.rating_chip = self._chip("Rating", menu=True)
+        self.rating_menu = QMenu(self.rating_chip)
+        self.rating_chip.setMenu(self.rating_menu)
+        self.rating_menu.aboutToShow.connect(self._fill_rating_menu)
+        self.rating_chip.setToolTip("Show only references with this rating")
+        row.addWidget(self.rating_chip)
         self.toggles: dict[str, QToolButton] = {}
         for label, term in TOGGLE_CHIPS:
             chip = self._chip(label)
@@ -160,17 +175,27 @@ class FilterBar(QWidget):
         return chip
 
     # ------------------------------------------------------------------ state
-    def chip_query(self) -> Query:
-        terms = [term for term, chip in self.toggles.items() if chip.isChecked()]
+    def chip_terms(self) -> list[str]:
+        """Query terms of the chips that are on (rating, toggles, year), e.g. for a saved search."""
+        terms = [self._rating[1]] if self._rating is not None else []
+        terms += [term for term, chip in self.toggles.items() if chip.isChecked()]
         if self._year is not None:
             terms.append(self._year[1])
-        return parse_query(" ".join(terms))
+        return terms
+
+    def chip_query(self) -> Query:
+        return parse_query(" ".join(self.chip_terms()))
 
     def facets(self) -> dict[str, str]:
         return dict(self._facets)
 
     def active(self) -> bool:
-        return any(c.isChecked() for c in self.toggles.values()) or self._year is not None or bool(self._facets)
+        return (
+            any(c.isChecked() for c in self.toggles.values())
+            or self._year is not None
+            or self._rating is not None
+            or bool(self._facets)
+        )
 
     def clear(self) -> None:
         for chip in self.toggles.values():
@@ -178,7 +203,13 @@ class FilterBar(QWidget):
             chip.setChecked(False)
             chip.blockSignals(False)
         self._year = None
+        self._rating = None
         self._facets = {}
+        self._restyle()
+        self.changed.emit()
+
+    def set_rating(self, label: str | None, term: str | None = None) -> None:
+        self._rating = (label, term) if label and term else None
         self._restyle()
         self.changed.emit()
 
@@ -219,6 +250,9 @@ class FilterBar(QWidget):
         self.restrictCleared.emit()
 
     def _restyle(self) -> None:
+        self.rating_chip.setText(f"Rating: {self._rating[0]}" if self._rating else "Rating")
+        self.rating_chip.setCheckable(True)
+        self.rating_chip.setChecked(self._rating is not None)
         self.year_chip.setText(f"Year: {self._year[0]}" if self._year else "Year")
         self.year_chip.setCheckable(True)
         self.year_chip.setChecked(self._year is not None)
@@ -235,6 +269,19 @@ class FilterBar(QWidget):
         self.clear_link.setVisible(self.active())
 
     # ------------------------------------------------------------------ menus
+    def _fill_rating_menu(self) -> None:
+        menu = self.rating_menu
+        menu.clear()
+        menu.addAction("Any rating").triggered.connect(lambda _c=False: self.set_rating(None))
+        menu.addSeparator()
+        for label, term in RATING_FILTERS:
+            if term == "rating:0":
+                menu.addSeparator()
+            action = menu.addAction(label)
+            action.setCheckable(True)
+            action.setChecked(self._rating is not None and self._rating[1] == term)
+            action.triggered.connect(lambda _c=False, lb=label, tm=term: self.set_rating(lb, tm))
+
     def _fill_year_menu(self) -> None:
         menu = self.year_menu
         menu.clear()

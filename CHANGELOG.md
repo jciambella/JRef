@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.10.0
+
+- **Ratings from one to five stars** instead of a single star. Click a star on the reference sheet or in the
+  *Rating* column of the table (the same star again clears it), use *Rating* in the context menu, or press `1`-`5`
+  in the list (`0` clears). In the rows view the star of a reference shows its number of stars; clicking it offers
+  the ratings. The *Rating* chip filters (five stars, four or more, ... , not rated), *Sort: Rating, best first*
+  sorts, and the search accepts `rating:4`, `rating:>=3`, `rating:2-4`, `rating:0` (also `stars:`; `is:rated`).
+  References starred before this version have **three stars**. Ratings travel between devices; a device with an
+  older JRef, and the phone app, still see a star, and a star given there counts as three.
+- **LaTeX formulas typeset** in the notes preview and in Ask AI answers: `$...$` and `\(...\)` inline,
+  `$$...$$`, `\[...\]` and the `equation`/`align`/`gather` environments displayed, and fenced `math` or `latex`
+  blocks that contain only formulas. Copying gives the LaTeX back; a formula that cannot be typeset is shown as
+  written. Formulas follow the light and dark theme. Ask AI is now told to write mathematics this way, not in code
+  blocks.
+- Database schema v6 (a `rating` column); the upgrade is automatic and does not re-send the library to other
+  devices.
+
 ## 0.9.0
 
 First public release: free software, and packages for Windows, macOS and Ubuntu on the GitHub releases page.

@@ -43,6 +43,7 @@ from .database import Database
 from .export import ZipMember, ZipOptions, ZipPlan, file_size, unique_arcname
 from .extractor import MetadataResolver, PdfContent, PdfReadError, clean_doi, read_pdf
 from .models import (
+    MAX_RATING,
     Attachment,
     Collection,
     Paper,
@@ -736,15 +737,25 @@ class Library:
         paper_id: int,
         *,
         favorite: bool | None = None,
+        rating: int | None = None,
         is_read: bool | None = None,
         my_publication: bool | None = None,
         tags: str | None = None,
         notes: str | None = None,
     ) -> Paper:
-        """Library bookkeeping (star, read dot, tags, notes): no renaming, no ``.bib`` rewrite."""
+        """Library bookkeeping (rating, read dot, tags, notes): no renaming, no ``.bib`` rewrite.
+
+        ``rating`` (0 to ``MAX_RATING`` stars; 0 clears it) also sets the star flag every JRef reads
+        (``favorite``); ``favorite`` alone stars or unstars and keeps the stored number of stars
+        (see ``models.effective_rating``).
+        """
+        if rating is not None:
+            rating = max(0, min(MAX_RATING, int(rating)))
+            favorite = rating > 0
         self.db.update_paper(
             paper_id,
             favorite=favorite,
+            rating=rating,
             is_read=is_read,
             my_publication=my_publication,
             tags=None if tags is None else "; ".join(split_list_field(tags)),

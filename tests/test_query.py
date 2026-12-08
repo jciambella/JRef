@@ -27,7 +27,8 @@ def make_paper(pid: int = 1, **kw: object) -> Paper:
         meta=meta,
         tags=str(kw.get("tags", "to read; review")),
         notes=str(kw.get("notes", "")),
-        favorite=bool(kw.get("favorite", False)),
+        favorite=bool(kw.get("favorite", False)) or bool(kw.get("rating", 0)),
+        rating=int(kw.get("rating", 0)),  # type: ignore[call-overload]
         is_read=bool(kw.get("is_read", False)),
     )
 
@@ -105,3 +106,26 @@ def test_full_text_mode_skips_free_words_but_keeps_qualifiers() -> None:
     assert not matches(q, record)  # "crack" is not in the metadata ...
     assert matches(q, record, skip_free_text=True)  # ... but the full-text index answered the words
     assert not matches(parse_query("crack author:smith"), record, skip_free_text=True)
+
+
+@pytest.mark.parametrize(
+    ("text", "stars", "expected"),
+    [
+        ("rating:4", 4, True),
+        ("rating:4", 3, False),
+        ("rating:>=3", 5, True),
+        ("rating:>=3", 2, False),
+        ("stars:<3", 2, True),
+        ("rating:2-4", 3, True),
+        ("rating:2-4", 5, False),
+        ("rating:4-", 5, True),
+        ("rating:0", 0, True),  # not rated
+        ("rating:0", 1, False),
+        ("-rating:0", 2, True),
+        ("is:rated", 1, True),
+        ("is:starred", 0, False),
+        ("rating:excellent", 5, False),  # not a number: searched as text, and ratings are not text
+    ],
+)
+def test_rating_qualifier(text: str, stars: int, expected: bool) -> None:
+    assert matches(parse_query(text), build_record(make_paper(rating=stars))) is expected

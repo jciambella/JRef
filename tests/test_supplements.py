@@ -241,7 +241,7 @@ def own_bytes(attachment: object, lib: Library, tmp_path: Path) -> bytes:
 
 
 def test_a_library_of_an_earlier_release_opens_with_no_supplements(tmp_path: Path, library: Library) -> None:
-    assert library.db.conn.execute("PRAGMA user_version").fetchone()[0] == 5
+    assert library.db.conn.execute("PRAGMA user_version").fetchone()[0] == 6
     copy = tmp_path / "copy"
     shutil.copytree(library.root, copy)
     assert all(p.attachments == 0 for p in library.papers())

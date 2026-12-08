@@ -17,7 +17,6 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QStackedWidget,
-    QTextBrowser,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -27,6 +26,7 @@ from ..core.models import Paper
 from . import icons
 from .assistant_panel import AssistantPanel
 from .layouts import AdaptiveSplitter
+from .mathview import MarkdownView
 
 
 class StudyView(QWidget):
@@ -103,7 +103,7 @@ class StudyView(QWidget):
         self.editor = QPlainTextEdit()
         self.editor.setObjectName("studyNotes")
         self.editor.setPlaceholderText("Write your notes on this paper...")
-        self.preview = QTextBrowser()
+        self.preview = MarkdownView()
         self.preview.setObjectName("studyPreview")
         self.preview.setOpenExternalLinks(True)
         self.pages.addWidget(self.editor)
@@ -169,12 +169,12 @@ class StudyView(QWidget):
             self._loading = True
             self.editor.setPlainText(text)
             self._loading = False
-        self.preview.setMarkdown(text)
+        self.preview.show_markdown(text)
 
     def _set_mode(self, index: int) -> None:
         if index == 1:
             self.flush_notes()
-            self.preview.setMarkdown(self.editor.toPlainText())
+            self.preview.show_markdown(self.editor.toPlainText())
         self.pages.setCurrentIndex(index)
 
     def _on_text_changed(self) -> None:

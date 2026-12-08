@@ -52,10 +52,11 @@ TRIM_QT_GLOBS = [
     "rcc.exe", "uic.exe", "*.pyi", "qml", "include", "typesystems", "glue", "examples", "scripts",
     "plugins/qmltooling", "plugins/sqldrivers", "plugins/designer", "metatypes", "resources",
     # Not reachable from QtCore/QtGui/QtWidgets/QtNetwork + platform/style/image plugins (checked with pefile).
+    # QtSvg stays: gui/mathview.py draws the typeset formulas of notes with QSvgRenderer.
     # QtNetwork itself stays: QLocalServer/QLocalSocket make a second start activate the running JRef
     # (gui/single_instance.py); its TLS and network-information plugins are not needed for that.
     "opengl32sw.dll", "Qt6OpenGL*", "QtOpenGL*", "Qt6DBus*", "QtDBus*",
-    "Qt6PrintSupport*", "QtPrintSupport*", "Qt6SvgWidgets*", "QtSvgWidgets*", "QtSvg.pyd", "pyside6qml*",
+    "Qt6PrintSupport*", "QtPrintSupport*", "Qt6SvgWidgets*", "QtSvgWidgets*", "pyside6qml*",
     "QtExampleIcons*", "plugins/imageformats/qpdf.dll", "plugins/tls", "plugins/networkinformation",
     "plugins/qmllint", "plugins/qmlls",
 ]  # fmt: skip
@@ -150,6 +151,8 @@ def write_licenses(stage: Path) -> None:
         "Python (conda-forge build)        PSF-2.0",
         "Source Serif 4 (Adobe)            OFL-1.1  (app\\bibmanager\\gui\\fonts\\OFL-SourceSerif4.txt)",
         "JetBrains Mono (JetBrains)        OFL-1.1  (app\\bibmanager\\gui\\fonts\\OFL-JetBrainsMono.txt)",
+        "STIX Two Math (in ziamath)        OFL-1.1",
+        "DejaVu Sans (in ziafont)          Bitstream Vera Fonts licence (free)",
     ]
     parser = email.parser.Parser()
     for meta in sorted(site.glob("*.dist-info/METADATA")):
@@ -220,6 +223,8 @@ def build(work: Path, out_dir: Path) -> Path:
     install_wheels(stage / "python" / "Lib" / "site-packages", wheels)
     copy_app(stage)
     trim(stage)
+    if sys.platform == "win32":  # the staged Python runs here: check that trimming kept what JRef imports
+        run([str(stage / "python" / "python.exe"), "-c", IMPORT_CHECK])
     write_licenses(stage)
     render_icon(stage / "JRef.ico")
     render_wizard_bitmap(work / "wizard.bmp")
@@ -248,18 +253,21 @@ def build(work: Path, out_dir: Path) -> Path:
 
 
 # --------------------------------------------------------------------------- smoke test (Wine)
+# Everything JRef imports, after trimming; the formula typesetter of the notes actually typesets.
+IMPORT_CHECK = (
+    "import sys, sqlite3, ssl, bibmanager, bibmanager.gui.app, PySide6.QtWidgets, PySide6.QtNetwork, pymupdf,"
+    " httpx, PySide6.QtSvg, ziamath; assert 'path' in ziamath.Latex(r'\\sigma').svg();"
+    "print(sys.version.split()[0], bibmanager.__version__, PySide6.__version__, pymupdf.VersionBind,"
+    " sqlite3.sqlite_version)"
+)
+
+
 def smoke_test(setup: Path, work: Path) -> None:
     env = dict(os.environ, WINEPREFIX=str(work / "wineprefix"), WINEDEBUG="-all")
     target = "C:\\JRefSmoke"
     run(["wine", str(setup), "/S", f"/D={target}"], env=env)
     python = work / "wineprefix" / "drive_c" / "JRefSmoke" / "python" / "python.exe"
-    check = (
-        "import sys, sqlite3, ssl, bibmanager, bibmanager.gui.app, PySide6.QtWidgets, PySide6.QtNetwork, pymupdf,"
-        " httpx;"
-        "print(sys.version.split()[0], bibmanager.__version__, PySide6.__version__, pymupdf.VersionBind,"
-        " sqlite3.sqlite_version)"
-    )
-    run(["wine", str(python), "-c", check], env=env)
+    run(["wine", str(python), "-c", IMPORT_CHECK], env=env)
 
 
 def main() -> int:

@@ -21,7 +21,7 @@ Every device appends its own changes to its own journal and replays the journals
 ever writes its own files, so the sync tool never has two versions of one file. Changes made offline on two
 devices are merged when the journals meet:
 
-* each field of a document (title, tags, notes, star, ...) keeps the value written last;
+* each field of a document (title, tags, notes, rating, ...) keeps the value written last;
 * deleting a document wins over editing it; folder membership is decided per (document, folder);
 * a folder created with the same name on two devices is one folder;
 * two documents that received the same citation key on two devices: one of them (the same one everywhere)
@@ -64,7 +64,8 @@ recognises the shared library and builds its own database from the journals.
 
 What the app does: browse All Documents / Recently Added / Recently Read / Favorites / Needs Review /
 My Publications / Unsorted and the folders; search with the desktop syntax (`author:anand journal:solids
-year:2015-2020 tag:review is:unread`); open the PDF in your PDF reader; star, read/unread, tags, notes,
+year:2015-2020 tag:review is:unread`); open the PDF in your PDF reader; star (a starred reference counts as three
+stars on the desktop; the desktop rating shows as a star), read/unread, tags, notes,
 folders; open supplementary files; edit the details (authors or year changes rename key and PDF as on the desktop); update details
 online; copy `\cite{key}` or the BibTeX entry; share a reference; delete.
 

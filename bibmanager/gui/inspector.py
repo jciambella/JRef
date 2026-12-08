@@ -36,6 +36,7 @@ from ..core.extractor import PdfOutline
 from ..core.models import Attachment, Paper
 from . import icons, theme
 from .layouts import FlowLayout
+from .rating import RatingBar
 
 ENTRY_TYPES: tuple[tuple[str, str], ...] = (
     ("article", "JOURNAL ARTICLE"),
@@ -202,7 +203,7 @@ class DetailsTab(QStackedWidget):
     addSupplementsRequested = Signal()
     projectToggled = Signal(int, bool)  # collection id, add (True) / remove (False)
     newProjectRequested = Signal()
-    favoriteToggled = Signal()
+    ratingChosen = Signal(int)  # 0-5 stars (0 = cleared)
     citeCopied = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -234,7 +235,7 @@ class DetailsTab(QStackedWidget):
         v.setContentsMargins(18, 14, 18, 16)
         v.setSpacing(6)
 
-        # entry type and star
+        # entry type and rating
         top = QHBoxLayout()
         top.setSpacing(4)
         self.type_combo = QComboBox()
@@ -246,12 +247,9 @@ class DetailsTab(QStackedWidget):
         self.type_combo.activated.connect(self._on_type_activated)
         top.addWidget(self.type_combo)
         top.addStretch(1)
-        self.star_button = QToolButton()
-        self.star_button.setObjectName("iconButton")
-        self.star_button.setToolTip("Star")
-        self.star_button.setIconSize(QSize(18, 18))
-        self.star_button.clicked.connect(self.favoriteToggled)
-        top.addWidget(self.star_button)
+        self.rating = RatingBar(16)
+        self.rating.ratingChosen.connect(self.ratingChosen)
+        top.addWidget(self.rating, 0, Qt.AlignmentFlag.AlignVCenter)
         v.addLayout(top)
 
         # not verified yet (replaces the review banner)
@@ -537,8 +535,7 @@ class DetailsTab(QStackedWidget):
             self.type_combo.addItem(m.entry_type.upper(), m.entry_type)
             index = self.type_combo.count() - 1
         self.type_combo.setCurrentIndex(index)
-        self.star_button.setIcon(icons.star(paper.favorite))
-        self.star_button.setToolTip("Starred (click to remove the star)" if paper.favorite else "Star")
+        self.rating.set_stars(paper.rating)
         values = {
             "title": m.title,
             "authors": m.authors_inverted(),
@@ -716,8 +713,8 @@ class DetailsTab(QStackedWidget):
             action.setIcon(icons.search())
         self.file_icon.setPixmap(icons.pdf_file().pixmap(18, 18))
         self.reveal_button.setIcon(icons.open_link())
+        self.rating.update()  # star colours follow the theme
         if self._paper is not None:
-            self.star_button.setIcon(icons.star(self._paper.favorite))
             self.bibtex_view.setText(highlight_bibtex(self._bibtex) if self._bibtex else "")
 
     def _on_type_activated(self, index: int) -> None:
@@ -747,7 +744,7 @@ class ReferenceSheet(QWidget):
     addSupplementsRequested = Signal()
     projectToggled = Signal(int, bool)
     newProjectRequested = Signal()
-    favoriteToggled = Signal()
+    ratingChosen = Signal(int)
     citeCopied = Signal(str)
     studyRequested = Signal()
 
@@ -781,7 +778,7 @@ class ReferenceSheet(QWidget):
         self.contents_label = d.contents_label
         for signal in ("fieldEdited", "lookupRequested", "openFileRequested", "attachFileRequested",
                        "openUrlRequested", "markReviewedRequested", "revealFileRequested", "attachmentAction",
-                       "addSupplementsRequested", "projectToggled", "newProjectRequested", "favoriteToggled",
+                       "addSupplementsRequested", "projectToggled", "newProjectRequested", "ratingChosen",
                        "citeCopied"):  # fmt: skip
             getattr(d, signal).connect(getattr(self, signal))
 

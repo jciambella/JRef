@@ -248,12 +248,13 @@ class Paper:
     needs_review: bool = False
     notes: str = ""
     created_at: str = ""
-    favorite: bool = False
+    favorite: bool = False  # rated (rating >= 1); what JRef < 0.10 calls the star
     is_read: bool = False
     last_opened_at: str = ""
     tags: str = ""  # user tags, "; "-separated
     my_publication: bool = False
     attachments: int = 0  # number of supplementary files (``Attachment``), besides the main PDF
+    rating: int = 0  # 0 (not rated) to MAX_RATING stars; see ``effective_rating``
 
     @property
     def has_pdf(self) -> bool:
@@ -266,6 +267,22 @@ class Paper:
 
 
 SUPPLEMENT_TAG = "_S"  # managed supplementary files: pdfs/<YYYY>/<key>_S<n>.<ext>
+
+MAX_RATING = 5
+# Rating of a paper starred without a number of stars: starred before JRef 0.10, starred on a device with an
+# older JRef or on the phone, or a Mendeley favourite. The middle of the scale, so it can go up or down.
+STARRED_RATING = 3
+
+
+def effective_rating(favorite: bool | int, rating: int | None) -> int:
+    """Stars shown for the stored ``favorite`` flag and ``rating`` column (0 = not rated).
+
+    The flag is what every JRef understands; the number of stars sits beside it. Unstarring clears the rating,
+    starring without a number gives :data:`STARRED_RATING` (or the stars a paper had before it was unstarred).
+    """
+    if not favorite:
+        return 0
+    return rating if rating is not None and 1 <= rating <= MAX_RATING else STARRED_RATING
 
 
 @dataclass(slots=True)

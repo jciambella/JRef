@@ -1,7 +1,8 @@
 # Ask AI: connecting a language model
 
 **Study mode** (select a reference ▸ **Study and ask AI** at the bottom of the reference sheet, or `Ctrl+J`;
-`Esc` returns) shows the paper's notes on the left and **Ask AI** on the right. JRef sends the paper's text (with
+`Esc` returns) shows the paper's notes on the left and **Ask AI** on the right. Notes and answers are Markdown
+with LaTeX mathematics, shown typeset (*Preview* for the notes); copying a formula gives its LaTeX. JRef sends the paper's text (with
 page markers) or, if you allow it, the PDF file itself, together with the text of its supplementary PDFs, to the
 provider you choose; the answer streams into the panel, you can ask follow-up questions and **Save to Notes**
 appends the exchange to the paper's notes.

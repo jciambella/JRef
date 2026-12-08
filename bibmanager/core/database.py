@@ -17,6 +17,8 @@ from pathlib import Path
 from typing import Any
 
 from .models import (
+    MAX_RATING,
+    STARRED_RATING,
     Attachment,
     Collection,
     Paper,
@@ -24,11 +26,12 @@ from .models import (
     SearchHit,
     authors_from_json,
     authors_to_json,
+    effective_rating,
     extra_fields_from_json,
     extra_fields_to_json,
 )
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 # Schema v3 (rebuilt in place from v1/v2 by ``Database._migrate``):
 # * ``sha256`` / ``relative_pdf_path`` are NULL for references without a PDF (e.g. imported from a .bib);
@@ -71,6 +74,7 @@ CREATE TABLE IF NOT EXISTS {name} (
     notes             TEXT,
     tags              TEXT,
     favorite          INTEGER NOT NULL DEFAULT 0,
+    rating            INTEGER NOT NULL DEFAULT 0,
     is_read           INTEGER NOT NULL DEFAULT 0,
     last_opened_at    TEXT,
     my_publication    INTEGER NOT NULL DEFAULT 0,
@@ -134,9 +138,14 @@ CREATE INDEX IF NOT EXISTS ix_sync_pending_uid ON sync_pending(wait_uid);
 """
 )
 
-_VIEW = """
+# ``stars``: the rating shown (models.effective_rating): 0 when not starred, the stored rating, or
+# STARRED_RATING for a paper starred without a number of stars (before schema v6, by an older JRef...).
+_VIEW = f"""
 CREATE VIEW papers_view AS
-    SELECT p.*, (SELECT COUNT(*) FROM attachments a WHERE a.paper_id = p.id) AS n_attachments FROM papers p;
+    SELECT p.*, (SELECT COUNT(*) FROM attachments a WHERE a.paper_id = p.id) AS n_attachments,
+           CASE WHEN p.favorite = 0 THEN 0 WHEN p.rating BETWEEN 1 AND {MAX_RATING} THEN p.rating
+                ELSE {STARRED_RATING} END AS stars
+    FROM papers p;
 """
 
 _UID_INDEXES = """
@@ -167,7 +176,7 @@ _TEXT_COLUMNS = (
     "url", "isbn", "issn", "pmid", "keywords",
 )  # fmt: skip
 # Library bookkeeping that never affects BibTeX output.
-FLAG_COLUMNS = frozenset({"favorite", "is_read", "last_opened_at", "tags", "my_publication", "notes"})
+FLAG_COLUMNS = frozenset({"favorite", "rating", "is_read", "last_opened_at", "tags", "my_publication", "notes"})
 _FTS_TOKEN = re.compile(r'[^\s"]+')
 
 log = logging.getLogger(__name__)
@@ -259,6 +268,8 @@ class Database:
             self._rebuild_papers_table(list(info))  # also drops the UNIQUE constraints of v3 (see above)
             self.conn.executescript(_SCHEMA)  # indexes went away with the old table
         self._ensure_uids()
+        if "rating" not in {row["name"] for row in self.conn.execute("PRAGMA table_info(papers)")}:  # v5 -> v6
+            self.conn.execute("ALTER TABLE papers ADD COLUMN rating INTEGER NOT NULL DEFAULT 0")
         self._ensure_fts()
         self.conn.executescript(_VIEW)
         self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -388,6 +399,7 @@ class Database:
             notes=row["notes"] or "",
             created_at=row["created_at"],
             favorite=bool(row["favorite"]),
+            rating=int(row["stars"]) if "stars" in row.keys() else effective_rating(row["favorite"], row["rating"]),
             is_read=bool(row["is_read"]),
             last_opened_at=row["last_opened_at"] or "",
             tags=row["tags"] or "",
@@ -454,6 +466,8 @@ class Database:
                 continue
             if name in {"favorite", "is_read", "my_publication"}:
                 columns[name] = int(bool(value))
+            elif name == "rating":
+                columns[name] = max(0, min(MAX_RATING, int(value)))
             else:
                 columns[name] = _none_if_empty(str(value))
         if not columns:

@@ -62,8 +62,11 @@ FILE_GROUP = ("citation_key", "relative_pdf_path", "pdf_linked", "sha256")
 PAPER_FIELDS = (
     "doi", "arxiv_id", "entry_type", "title", "authors_json", "year", "journal", "volume", "issue", "pages",
     "publisher", "abstract", "url", "isbn", "issn", "pmid", "keywords", "extra_fields", "needs_review", "notes",
-    "tags", "favorite", "is_read", "last_opened_at", "my_publication", "created_at", *FILE_GROUP,
+    "tags", "favorite", "is_read", "last_opened_at", "my_publication", "created_at", "rating", *FILE_GROUP,
 )  # fmt: skip
+# Columns added after the first synchronised release, with the value that means "never set": a shadow (or a
+# change from an older JRef) without them is not a change, so an upgrade does not journal every paper again.
+LATER_PAPER_FIELDS: dict[str, Any] = {"rating": 0}
 _META_COLUMNS = frozenset({"title", "authors_json", "abstract"})  # what the full-text index mirrors
 COLLECTION_FIELDS = ("name", "slug", "parent", "created_at")  # bib_export_path is a path on one device: local
 # Supplementary files: the file identity (path, linked flag, hash, position) is one register, like a paper's PDF.
@@ -350,13 +353,18 @@ class SyncEngine:
                     emit({"k": "p", "u": uid, "new": 1, "f": state}, f"p:{uid}")
                 elif old_text != _dumps(state):
                     old = json.loads(old_text)
-                    changed = {name: value for name, value in state.items() if old.get(name) != value}
+                    changed = {
+                        name: value
+                        for name, value in state.items()
+                        if old.get(name, LATER_PAPER_FIELDS.get(name)) != value
+                    }
                     if any(name in FILE_GROUP for name in changed):  # the PDF identity travels as a whole
                         changed.update({name: state[name] for name in FILE_GROUP})
-                    emit(
-                        {"k": "p", "u": uid, "f": changed},
-                        *{f"p:{uid}:{self._register(name)}" for name in changed},
-                    )
+                    if changed:
+                        emit(
+                            {"k": "p", "u": uid, "f": changed},
+                            *{f"p:{uid}:{self._register(name)}" for name in changed},
+                        )
                 else:
                     continue
                 after.append(("p", uid, state))
@@ -664,6 +672,8 @@ class SyncEngine:
             state[name] = state[name] if state[name] is not None else default
         for name in ("pdf_linked", "needs_review", "favorite", "is_read", "my_publication"):
             state[name] = int(bool(state[name]))
+        for name, default in LATER_PAPER_FIELDS.items():  # a paper added by an older JRef
+            state[name] = state[name] if state[name] is not None else default
         self._set_ts(f"p:{uid}", stamp)
         self._set_shadow("p", uid, state)  # what the other device has; a local resolution below differs from it
         stored = self._free_key(dict(state, _uid=uid), own_id=None)

@@ -21,14 +21,16 @@ pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)  # also skips if 
 
 import httpx  # noqa: E402
 import pymupdf  # noqa: E402
-from PySide6.QtCore import QMimeData, QSettings, Qt, QUrl  # noqa: E402
+from PySide6.QtCore import QMimeData, QPoint, QSettings, Qt, QUrl  # noqa: E402
 from PySide6.QtGui import QGuiApplication  # noqa: E402
-from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMenu, QMessageBox  # noqa: E402
 
+from bibmanager import __version__  # noqa: E402
 from bibmanager.core import AppConfig, Author, Library, PaperMetadata  # noqa: E402
 from bibmanager.gui import theme  # noqa: E402
 from bibmanager.gui.main_window import SEARCH_FULLTEXT, MainWindow  # noqa: E402
-from bibmanager.gui.paper_model import HEADERS, PAPER_ID_ROLE, Col  # noqa: E402
+from bibmanager.gui.paper_model import DEFAULT_WIDTHS, HEADERS, PAPER_ID_ROLE, Col  # noqa: E402
 from bibmanager.gui.sidebar import NodeKind  # noqa: E402
 
 from .test_core import CROSSREF_MESSAGE, TEST_DOI, api_resolver, bib_entries, meta, pdfs_on_disk  # noqa: E402
@@ -108,8 +110,9 @@ def test_layout_shelf_chips_rows_view_and_reference_sheet(window: MainWindow) ->
     window.set_view_mode("table")
     visible = [Col(header.logicalIndex(v)) for v in range(header.count())]
     visible = [HEADERS[c] for c in visible if not header.isSectionHidden(int(c))]
-    assert visible == ["Key", "Title", "Authors", "Year", "Venue", "Added", "", ""]
-    assert [chip.text() for chip in window.filters.toggles.values()] == ["Starred", "Unread", "Has PDF", "In no project"]
+    assert visible == ["Key", "Title", "Authors", "Year", "Venue", "Added", "", "Rating"]
+    assert window.filters.rating_chip.text() == "Rating"
+    assert [chip.text() for chip in window.filters.toggles.values()] == ["Unread", "Has PDF", "In no project"]
     assert window.list_title.text() == "Library" and window.breadcrumb.text() == "<b>Library</b>"
     assert window.inspector.study_button.text() == "Study and ask AI"
     assert not window.table.empty_state.isHidden()  # empty library -> call to action
@@ -142,9 +145,14 @@ def test_inbox_library_projects_saved_searches_and_chips(
     assert window.list_title.text() == "No PDF yet"
 
     assert shown(NodeKind.ALL) == {in_folder, loose, review}
-    window.filters.set_toggle("is:starred", True)
+    window.filters.set_rating("Rated", "is:rated")
     assert shown() == {loose} and window.filters.clear_link.isVisibleTo(window)
-    window.filters.set_toggle("is:starred", False)
+    assert window.filters.rating_chip.text() == "Rating: Rated"
+    window.filters.set_rating("★★★★ or more", "rating:>=4")  # a bare star counts as three
+    assert shown() == set()
+    window.filters.set_rating("Not rated", "rating:0")
+    assert shown() == {in_folder, review}
+    window.filters.set_rating(None)
     window.filters.set_toggle("-has:project", True)
     assert shown() == {loose, review}
     window.filters.clear()
@@ -162,22 +170,22 @@ def test_saved_search_from_the_search_box_and_chips(
 ) -> None:
     a = _ingest(library, make_pdf, "Anand", year=2015)
     b = _ingest(library, make_pdf, "Anand", "Gurtin", year=2021)
-    library.update_flags(b, favorite=True)
+    library.update_flags(b, rating=4)
     window.reload_view()
     window.search.setText("author:anand")
     window._apply_search()
-    window.filters.set_toggle("is:starred", True)
+    window.filters.set_rating("★★★★ or more", "rating:>=4")
     monkeypatch.setattr(QInputDialog, "getText", lambda *args, **kw: ("Starred Anand", True))
     window.save_current_search()
     name, query, _sort = library.config.saved_searches[-1]
-    assert (name, query) == ("Starred Anand", "author:anand is:starred")
+    assert (name, query) == ("Starred Anand", "author:anand rating:>=4")
     assert window.node == (NodeKind.SAVED, len(library.config.saved_searches) - 1)
     window.search.clear()
     window.filters.clear()
     window._apply_search()
     assert {window.proxy.index(r, 0).data(PAPER_ID_ROLE) for r in range(window.proxy.rowCount())} == {b}
     saved = json.loads(window.user_config.read_text(encoding="utf-8"))["saved_searches"]
-    assert saved[-1] == {"name": "Starred Anand", "query": "author:anand is:starred", "sort": window.sort_key}
+    assert saved[-1] == {"name": "Starred Anand", "query": "author:anand rating:>=4", "sort": window.sort_key}
     window.remove_saved_search(len(library.config.saved_searches) - 1)
     assert all(n != "Starred Anand" for n, _q, _s in library.config.saved_searches)
     assert a in {p.id for p in library.papers()}
@@ -189,8 +197,16 @@ def test_rows_view_star_glyph_sort_menu_and_command_palette(
     old = _ingest(library, make_pdf, "Simo", year=1987)
     new = _ingest(library, make_pdf, "Anand", year=2023)
     window.reload_view()
-    window.table.reference_delegate.starClicked.emit(old)
-    assert library.get_paper(old).favorite
+    window.table.reference_delegate.starClicked.emit(old)  # the ratings open at the mouse
+    menu = window._rating_menu
+    assert menu.isVisible() and [a.text().split("\t")[0] for a in menu.actions() if a.text()] == [
+        "★★★★★", "★★★★☆", "★★★☆☆", "★★☆☆☆", "★☆☆☆☆", "No Rating"
+    ]  # fmt: skip
+    next(a for a in menu.actions() if a.text().startswith("★★★★☆")).trigger()
+    menu.close()
+    assert library.get_paper(old).rating == 4
+    window.set_sort("rating")
+    assert [window.proxy.index(r, 0).data(PAPER_ID_ROLE) for r in range(window.proxy.rowCount())] == [old, new]
     window.set_sort("year")
     order = [window.proxy.index(r, 0).data(PAPER_ID_ROLE) for r in range(window.proxy.rowCount())]
     assert order == [new, old] and window.table.reference_delegate.year_gutter
@@ -309,6 +325,41 @@ def test_study_mode_shares_the_notes_with_the_sheet(
     window.exit_study()
     assert window.pages.currentIndex() == 0
     assert window.inspector.notes.toPlainText() == "Evolution law valid far from equilibrium."
+
+
+def test_notes_preview_and_ask_ai_answers_typeset_latex(
+    window: MainWindow, library: Library, make_pdf: Callable[..., Path]
+) -> None:
+    from bibmanager.gui.assistant_panel import Conversation, Exchange
+    from bibmanager.gui.mathview import MarkdownView, Typesetter
+
+    if not Typesetter().available:
+        pytest.skip("ziamath is not installed")
+    pid = _ingest(library, make_pdf, "Ogden", year=1972)
+    notes = (
+        "Strain energy $W = \\sum_p \\frac{\\mu_p}{\\alpha_p}(\\lambda_1^{\\alpha_p} - 1)$ and\n\n"
+        "```latex\nJ = \\det\\mathbf{F}\n```"
+    )
+    library.update_flags(pid, notes=notes)
+    window.reload_view()
+    _select(window, pid)
+    window.act_study.trigger()
+    study = window.study
+    assert isinstance(study.preview, MarkdownView) and isinstance(study.assistant.transcript, MarkdownView)
+    study.mode.button(1).click()  # Preview
+    assert [(f.display, f.source) for f in study.preview.formulas] == [
+        (False, "$W = \\sum_p \\frac{\\mu_p}{\\alpha_p}(\\lambda_1^{\\alpha_p} - 1)$"),
+        (True, "$$J = \\det\\mathbf{F}$$"),
+    ]
+    assert study.preview.toPlainText().count("\ufffc") == 2  # two pictures, no LaTeX left as text
+    panel = study.assistant
+    conversation = panel.conversations.setdefault(pid, Conversation())
+    conversation.exchanges.append(
+        Exchange("Key equations?", "The flow rule $$\\dot\\varepsilon = \\dot\\lambda\\,n$$", model="m", done=True)
+    )
+    panel._render()
+    assert [f.display for f in panel.transcript.formulas] == [True]
+    window.exit_study()
 
 
 # =========================================================================== drag & drop
@@ -447,17 +498,55 @@ def test_contents_tab_shows_the_pdf_outline(window: MainWindow, library: Library
 
 
 # =========================================================================== table actions
-def test_star_and_read_columns_toggle_flags(
+def test_rating_column_stars_and_read_column(
     window: MainWindow, library: Library, make_pdf: Callable[..., Path]
 ) -> None:
     pid = _ingest(library, make_pdf, "Anand", year=2023)
     window.reload_view()
-    window._on_table_clicked(_proxy_index(window, pid, Col.FAVORITE))
+    window.set_view_mode("table")
+    table = window.table
+    index = _proxy_index(window, pid, Col.FAVORITE)
+    rect = table.visualRect(index)
+    assert rect.width() == DEFAULT_WIDTHS[Col.FAVORITE]
+
+    def click_star(n: int) -> None:  # the n-th star of the cell (12 px stars, 2 px apart, from 7 px)
+        x = rect.left() + 7 + (n - 1) * 14 + 6
+        QTest.mouseClick(table.viewport(), Qt.MouseButton.LeftButton, pos=QPoint(x, rect.top() + 18))
+
+    click_star(4)
+    assert library.get_paper(pid).rating == 4
+    assert "4 of 5" in index.data(Qt.ItemDataRole.ToolTipRole)
+    click_star(2)
+    assert library.get_paper(pid).rating == 2
+    click_star(2)  # the current rating again: cleared
+    assert (library.get_paper(pid).rating, library.get_paper(pid).favorite) == (0, False)
     window._on_table_clicked(_proxy_index(window, pid, Col.READ))
-    paper = library.get_paper(pid)
-    assert paper.favorite and paper.is_read
-    window._on_table_clicked(_proxy_index(window, pid, Col.FAVORITE))
-    assert not library.get_paper(pid).favorite
+    assert library.get_paper(pid).is_read
+    _select(window, pid)
+    QTest.keyClick(table, Qt.Key.Key_5)  # 0-5 rate the selection
+    assert library.get_paper(pid).rating == 5
+    QTest.keyClick(table, Qt.Key.Key_0)
+    assert library.get_paper(pid).rating == 0
+
+
+def test_reference_sheet_star_bar_and_context_menu_rating(
+    window: MainWindow, library: Library, make_pdf: Callable[..., Path]
+) -> None:
+    a = _ingest(library, make_pdf, "Anand", year=2023)
+    b = _ingest(library, make_pdf, "Rossi", year=2021)
+    library.update_flags(b, favorite=True)  # starred by an older JRef or the phone: three stars
+    window.reload_view()
+    _select(window, b)
+    bar = window.inspector.details.rating
+    assert bar.stars == 3 and "3 of 5" in bar.toolTip()
+    QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=QPoint(2 + 4 * 18 + 8, 10))  # the fifth star
+    assert library.get_paper(b).rating == 5 and bar.stars == 5
+    _select(window, a, b)
+    menu = window.table_menu_for([library.get_paper(a), library.get_paper(b)])
+    rating = next(m for m in menu.findChildren(QMenu) if m.title() == "Rating")
+    assert not any(action.isChecked() for action in rating.actions())  # mixed ratings: nothing checked
+    next(x for x in rating.actions() if x.text().startswith("★★☆☆☆")).trigger()
+    assert library.get_paper(a).rating == library.get_paper(b).rating == 2
 
 
 def test_open_copy_and_delete(
@@ -823,7 +912,7 @@ def test_window_title_and_about_use_the_new_name(window: MainWindow, monkeypatch
     monkeypatch.setattr(QMessageBox, "exec", lambda box: shown.append(box.windowTitle() + "|" + box.text()) or 0)
     window.show_help()
     title = "" if sys.platform == "darwin" else "About JRef"  # macOS message boxes have no title (Qt follows Apple)
-    assert shown and shown[0].startswith(f"{title}|<h3>JRef 0.9.0</h3><p><b>Journal Reference Manager</b>")
+    assert shown and shown[0].startswith(f"{title}|<h3>JRef {__version__}</h3><p><b>Journal Reference Manager</b>")
     assert "Author: JC" in shown[0] and "j.c@outlook.com" in shown[0]
 
 
